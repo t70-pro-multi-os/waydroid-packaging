@@ -1,0 +1,31 @@
+From 9f1e0a7062beeb6ede52f7e61eb983663f63713f Mon Sep 17 00:00:00 2001
+From: Guillaume Missonnier <guillaume@missoft.fr>
+Date: Fri, 27 Nov 2026 13:31:38 +0100
+Subject: [PATCH] lxc: Add MediaTek MDP device node
+
+Add /dev/mtk_mdp to the list of MediaTek device nodes
+passed through to the Android container.
+
+Some MediaTek devices require access to this node for
+hardware-accelerated display processing. Without it, MDP
+operations may fail due to the device being unavailable
+inside the container.
+---
+ tools/helpers/lxc.py | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/tools/helpers/lxc.py b/tools/helpers/lxc.py
+index d5da46a..eab32d9 100644
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -263,6 +263,7 @@ def generate_nodes_lxc_config(args):
+     make_entry("/dev/MTK_SMI")
+     make_entry("/dev/mdp_sync")
+     make_entry("/dev/mtk_cmdq")
++    make_entry("/dev/mtk_mdp")
+ 
+     # WSLg
+     make_entry("tmpfs", "mnt_extra", "tmpfs", "nodev 0 0", False)
+-- 
+2.53.0
+
