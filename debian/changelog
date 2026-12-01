@@ -1,3 +1,15 @@
+waydroid (1.6.3-0ubports1+t70pro22) unstable; urgency=medium
+
+  * debian/bt: Android's Bluetooth next to the host's. With the package
+    waydroid-bt-proxy installed, waydroid-bt-broker gives Android an
+    emulated controller whose devices are the host's, and the host keeps the
+    real one (waydroid-bluetooth shared, the default then; exclusive is the
+    handover as before). The proxy runs as its own user, with
+    /var/lib/waydroid/bluetooth for the keys of Android's bonds. Without the
+    proxy nothing changes.
+
+ -- lexia lim <limlexia@gmail.com>  Wed, 02 Dec 2026 08:45:00 +0900
+
 waydroid (1.6.3-0ubports1+t70pro21) unstable; urgency=medium
 
   * debian/patches/0027: Mesa graphics on hosts with Android's vendor whose

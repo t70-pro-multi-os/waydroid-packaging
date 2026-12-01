@@ -57,6 +57,10 @@ import time
 DENY_FILE = "/var/lib/waydroid/bluetooth-handover.disabled"
 MODE_FILE = "/var/lib/waydroid/bluetooth-handover.mode"
 PROXY = os.environ.get("WAYDROID_BT_PROXY", "/usr/libexec/waydroid-bt-proxy")
+# The proxy's own user (its package makes it) and what it keeps between
+# sessions: the keys of Android's bonds with the proxied devices
+PROXY_USER = "waydroid-bt-proxy"
+STATE_DIR = "/var/lib/waydroid/bluetooth"
 LXC_PATH = "/var/lib/waydroid/lxc"
 
 AF_BLUETOOTH = 31
@@ -333,14 +337,40 @@ class Broker:
             mode = "shared"
         return mode != "exclusive" and os.access(PROXY, os.X_OK)
 
+    @staticmethod
+    def proxy_identity():
+        """{user, group, extra_groups} for the proxy's process: its own user
+        instead of root, as it reads what Android's Bluetooth stack sends.
+        Empty when this is not root or the user is not there."""
+        if os.geteuid() != 0:
+            return {}
+        try:
+            entry = pwd.getpwnam(PROXY_USER)
+        except KeyError:
+            log.warning("no user %s: the shared controller runs as root", PROXY_USER)
+            return {}
+        return {"user": entry.pw_uid, "group": entry.pw_gid, "extra_groups": []}
+
+    @staticmethod
+    def prepare_state(identity):
+        """The proxy's directory, for it alone."""
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        os.chmod(STATE_DIR, 0o700)
+        if identity:
+            for path in [STATE_DIR] + [os.path.join(STATE_DIR, name) for name in os.listdir(STATE_DIR)]:
+                os.chown(path, identity["user"], identity["group"])
+
     def handle_shared(self, conn, index):
         """Android gets an emulated controller (waydroid-bt-proxy); the host
         keeps the real one."""
         android_end, proxy_end = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         proxy = None
         try:
-            proxy = subprocess.Popen([PROXY, "--fd", str(proxy_end.fileno()), "--index", str(index)],
-                                     pass_fds=[proxy_end.fileno()])
+            identity = self.proxy_identity()
+            self.prepare_state(identity)
+            proxy = subprocess.Popen([PROXY, "--fd", str(proxy_end.fileno()), "--index", str(index),
+                                      "--state", STATE_DIR],
+                                     pass_fds=[proxy_end.fileno()], **identity)
             proxy_end.close()
             conn.sendmsg([b"ok\n"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
                                       struct.pack("i", android_end.fileno()))])
