@@ -23,6 +23,14 @@
 # disable"), so Android restoring Bluetooth from its last session cannot cut
 # the host's Bluetooth. `waydroid-bluetooth off` refuses all requests.
 #
+# Shared (the default, when waydroid-bt-proxy is installed): the host keeps
+# the controller. Android's HAL gets one end of a socket pair instead of the
+# user channel, and waydroid-bt-proxy the other: an emulated controller whose
+# devices are the host's, through BlueZ (scanning, connecting, GATT, ...). The
+# host's Bluetooth goes on as before. `waydroid-bluetooth exclusive` (the
+# file /var/lib/waydroid/bluetooth-handover.mode saying "exclusive") hands the
+# controller itself over instead, as described next.
+#
 # One owner at a time. While Android has the controller, BlueZ loses the
 # adapter: the host's Bluetooth headphones, keyboards and mice disconnect, and
 # the user is told with a notification. When Android turns Bluetooth off, or
@@ -47,6 +55,8 @@ import threading
 import time
 
 DENY_FILE = "/var/lib/waydroid/bluetooth-handover.disabled"
+MODE_FILE = "/var/lib/waydroid/bluetooth-handover.mode"
+PROXY = os.environ.get("WAYDROID_BT_PROXY", "/usr/libexec/waydroid-bt-proxy")
 LXC_PATH = "/var/lib/waydroid/lxc"
 
 AF_BLUETOOTH = 31
@@ -266,6 +276,10 @@ class Broker:
                     return
                 self.owner = conn
 
+            if self.shared():
+                self.handle_shared(conn, index)
+                return
+
             was_powered = self.host.host_powered(index)
             try:
                 status = self.host.power_off(index)
@@ -309,6 +323,55 @@ class Broker:
             if was_powered:
                 self.host.power_on_host(index)
             self.host.notify("returned")
+
+    @staticmethod
+    def shared():
+        try:
+            with open(MODE_FILE) as f:
+                mode = f.read().strip()
+        except OSError:
+            mode = "shared"
+        return mode != "exclusive" and os.access(PROXY, os.X_OK)
+
+    def handle_shared(self, conn, index):
+        """Android gets an emulated controller (waydroid-bt-proxy); the host
+        keeps the real one."""
+        android_end, proxy_end = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        proxy = None
+        try:
+            proxy = subprocess.Popen([PROXY, "--fd", str(proxy_end.fileno()), "--index", str(index)],
+                                     pass_fds=[proxy_end.fileno()])
+            proxy_end.close()
+            conn.sendmsg([b"ok\n"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
+                                      struct.pack("i", android_end.fileno()))])
+        except OSError as e:
+            log.warning("could not start the shared controller for hci%d: %s", index, e)
+            self._answer(conn, "error " + (e.strerror or str(e)))
+            if proxy is not None:
+                proxy.terminate()
+            with self.lock:
+                self.owner = None
+            return
+        finally:
+            proxy_end.close()
+            android_end.close()
+        log.info("hci%d shared with Android (waydroid-bt-proxy %d)", index, proxy.pid)
+
+        # Open while Android's Bluetooth is on; the proxy also ends when the
+        # HAL's end of the pair closes.
+        try:
+            while conn.recv(64):
+                pass
+        except OSError:
+            pass
+        proxy.terminate()
+        try:
+            proxy.wait(5)
+        except subprocess.TimeoutExpired:
+            proxy.kill()
+        with self.lock:
+            self.owner = None
+        log.info("hci%d no longer shared with Android", index)
 
     @staticmethod
     def _answer(conn, text):
