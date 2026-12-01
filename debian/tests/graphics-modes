@@ -120,9 +120,13 @@ class Host:
         real_user, helpers.run.user = helpers.run.user, lambda args, cmd, **kw: os.replace(cmd[1], cmd[2])
         real_lxc, tools.config.defaults["lxc"] = tools.config.defaults["lxc"], self.dir + "/lxc"
         os.makedirs(self.dir + "/lxc/waydroid", exist_ok=True)
+        # a video decoder node of the host
+        real_glob, glob.glob = glob.glob, lambda pattern, **kw: (
+            ["/dev/video0"] if pattern == "/dev/video*" else real_glob(pattern, **kw))
         try:
             helpers.lxc.generate_nodes_lxc_config(self.args)
         finally:
+            glob.glob = real_glob
             helpers.lxc.add_node_entry = real
             helpers.lxc.generate_host_manifest = real_manifest
             helpers.run.user = real_user
@@ -200,6 +204,7 @@ check("host: host binder", ("/dev/binder", "dev/host_binder") in nodes, True)
 check("host: host vendor", (os.path.realpath("/vendor"), "vendor_extra") in nodes, True)
 check("host: host HALs declared", ("/manifest_host.xml", "vendor/etc/vintf/manifest/manifest_host.xml") in nodes, True)
 check("host: no feature hidden", [n for n in nodes if "permissions/android.hardware." in str(n[1])], [])
+check("host: video nodes", ("/dev/video0", None) in nodes, True)
 open(host.args.images_path + "/vendor.img", "w").close()
 mounts = host.mounts()
 check("host: vendor image", ("mount", host.args.images_path + "/vendor.img") in mounts, True)
@@ -227,6 +232,7 @@ check("mesa: render node", ("/dev/dri/renderD128", None) in nodes, True)
 check("mesa: host binder", ("/dev/binder", "dev/host_binder") in nodes, True)
 check("mesa: host vendor", (os.path.realpath("/vendor"), "vendor_extra") in nodes, True)
 check("mesa: host HALs declared", ("/manifest_host.xml", "vendor/etc/vintf/manifest/manifest_host.xml") in nodes, True)
+check("mesa: video nodes", ("/dev/video0", None) in nodes, True)
 open(host.args.images_path + "/vendor.img", "w").close()
 try:
     host.mounts()
@@ -273,6 +279,7 @@ check("mesa-gbm: render node", ("/dev/dri/renderD128", None) in nodes, True)
 check("mesa-gbm: no host binder", [n for n in nodes if n[1] in ("dev/host_binder", "dev/host_hwbinder")], [])
 check("mesa-gbm: no host vendor", [n for n in nodes if n[1] == "vendor_extra"], [])
 check("mesa-gbm: no host HALs declared", [n for n in nodes if n[0] == "/manifest_host.xml"], [])
+check("mesa-gbm: no vendor video nodes", [n for n in nodes if str(n[0]).startswith("/dev/video")], [])
 check("mesa-gbm: no Android Extension Pack with panfrost",
       [n[1] for n in nodes if "opengles" in str(n[1])], ["vendor/etc/permissions/android.hardware.opengles.aep.xml"])
 host2 = Host(render_driver="msm", graphics="mesa-gbm")
@@ -292,6 +299,7 @@ check("mainline host: EGL", props.get("ro.hardware.egl"), "mesa")
 check("mainline host: OpenGL ES", props.get("ro.opengles.version"), "196610")
 check("mainline host: renderer left alone", "debug.hwui.renderer" in props, False)
 check("mainline host: vendor channel", props.get("waydroid.vendor_ota"), host.args.vendor_ota)
+check("mainline host: video nodes", ("/dev/video0", None) in host.nodes(), True)
 open(host.args.images_path + "/vendor.img", "w").close()
 mounts = host.mounts()
 check("mainline host: vendor image", ("mount", host.args.images_path + "/vendor.img") in mounts, True)

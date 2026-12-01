@@ -9,7 +9,8 @@ waydroid (1.6.3-0ubports1+t70pro21) unstable; urgency=medium
     image with Mesa is the channel's MAINLINE one, kept next to the host's
     in <images>/mesa. waydroid status shows the mode. An empty
     ro.hardware.vulkan in [properties] takes Vulkan and its features away.
-    No Android Extension Pack feature with panfrost.
+    No Android Extension Pack feature with panfrost. With mesa-gbm the
+    host's video nodes (the vendor's codecs) stay out of the container.
   * debian/tests/graphics-modes: the modes against a faked host (nodes,
     properties, images, mounts), as an autopkgtest.
 

@@ -14,7 +14,9 @@ Description: Mesa graphics on hosts with Android's vendor
             as dma-bufs.
   mesa-gbm  Mesa with the image's own allocator on the render node and no
             host HALs, as on a mainline host: for a host allocator that does
-            not work without the vendor's GPU driver.
+            not work without the vendor's GPU driver. The host's video nodes
+            stay out as well: they are the vendor's codecs, which the image
+            would take for V4L2 decoders its ffmpeg can drive.
   auto      (default) told at every start: host with a vendor GPU device node
             (/dev/mali0, /dev/kgsl-3d0, /dev/pvr_sync); else, with a render
             node of a driver the images have Mesa for, mesa when the host's
@@ -435,7 +437,24 @@ Index: src/tools/helpers/lxc.py
          return None
  
      manifest = ElementTree.Element("manifest", {"version": "1.0", "type": "device"})
-@@ -304,7 +304,11 @@ def generate_nodes_lxc_config(args):
+@@ -294,8 +294,14 @@ def generate_nodes_lxc_config(args):
+         make_entry(n)
+     for n in glob.glob("/dev/graphics/fb*"):
+         make_entry(n)
+-    for n in glob.glob("/dev/video*"):
+-        make_entry(n)
++    # Not with graphics "mesa-gbm" on a host with Android's vendor: its video
++    # nodes are the vendor's codecs, driven by the vendor's own daemons and
++    # formats (MediaTek's decoder writes tiled NV12 only). The image would
++    # take them for V4L2 decoders its ffmpeg can drive and stop decoding on
++    # the CPU. With the host's HALs (graphics "mesa") they are used as ever.
++    if tools.helpers.gpu.graphics(args) != "mesa-gbm":
++        for n in glob.glob("/dev/video*"):
++            make_entry(n)
+     for n in glob.glob("/dev/dma_heap/*"):
+         make_entry(n)
+ 
+@@ -304,7 +310,11 @@ def generate_nodes_lxc_config(args):
      make_entry("/dev/" + args.VNDBINDER_DRIVER, "dev/vndbinder", check=False)
      make_entry("/dev/" + args.HWBINDER_DRIVER, "dev/hwbinder", check=False)
  
@@ -448,7 +467,7 @@ Index: src/tools/helpers/lxc.py
          if not make_entry("/dev/hwbinder", "dev/host_hwbinder"):
              raise OSError('Binder node "hwbinder" of host not found')
          # Host AIDL services are reached over this one; the image lists
-@@ -350,6 +354,29 @@ def generate_nodes_lxc_config(args):
+@@ -350,6 +360,29 @@ def generate_nodes_lxc_config(args):
      make_entry(tools.config.defaults["host_perms"],
                 "vendor/etc/host-permissions", options="bind,optional 0 0")
  
@@ -478,7 +497,7 @@ Index: src/tools/helpers/lxc.py
      # Declare the host HALs, over the placeholder fragment in the image
      host_manifest = generate_host_manifest(args)
      if host_manifest:
-@@ -506,7 +533,7 @@ def make_base_props(args):
+@@ -506,7 +539,7 @@ def make_base_props(args):
          return ""
  
      def find_hidl(intf):
@@ -487,7 +506,7 @@ Index: src/tools/helpers/lxc.py
              return False
  
          try:
-@@ -516,7 +543,7 @@ def make_base_props(args):
+@@ -516,7 +549,7 @@ def make_base_props(args):
              return False
  
      def find_aidl(intf):
@@ -496,7 +515,7 @@ Index: src/tools/helpers/lxc.py
              return False
  
          try:
-@@ -527,6 +554,14 @@ def make_base_props(args):
+@@ -527,6 +560,14 @@ def make_base_props(args):
  
      props = []
  
@@ -511,7 +530,7 @@ Index: src/tools/helpers/lxc.py
      if not os.path.exists("/dev/ashmem"):
          props.append("sys.use_memfd=true")
  
-@@ -534,10 +569,10 @@ def make_base_props(args):
+@@ -534,10 +575,10 @@ def make_base_props(args):
      props.append("ro.adb.secure=1")
      props.append("ro.debuggable=0")
  
@@ -524,7 +543,7 @@ Index: src/tools/helpers/lxc.py
      if not gralloc:
          if find_hidl("android.hardware.graphics.allocator@4.0::IAllocator/default"):
              gralloc = "android"
-@@ -554,21 +589,28 @@ def make_base_props(args):
+@@ -554,21 +595,28 @@ def make_base_props(args):
          props.append("debug.stagefright.ccodec=0")
      props.append("ro.hardware.gralloc=" + gralloc)
  
@@ -556,7 +575,7 @@ Index: src/tools/helpers/lxc.py
          props.append("media.c2.hal.selection=aidl")
          # The image ranks the container's ffmpeg store first (rank 0), for
          # hosts without hardware decoders. Its video decoders decode on the
-@@ -577,13 +619,13 @@ def make_base_props(args):
+@@ -577,13 +625,13 @@ def make_base_props(args):
          # their rank.
          props.append("debug.ffmpeg-codec2.rank.video=65536")
  
@@ -572,7 +591,7 @@ Index: src/tools/helpers/lxc.py
      if not vulkan and dri:
          vulkan = tools.helpers.gpu.getVulkanDriver(args, os.path.basename(dri))
      if vulkan:
-@@ -595,28 +637,34 @@ def make_base_props(args):
+@@ -595,28 +643,34 @@ def make_base_props(args):
          if camera != "":
              props.append("ro.hardware.camera=" + camera)
          else:
