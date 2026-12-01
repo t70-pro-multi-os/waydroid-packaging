@@ -12,8 +12,14 @@
 #
 # "off" refuses Android the controller altogether (and turns Bluetooth off in
 # Android if it has it); "on" (the default) lets Android's switch decide.
+#
+# "shared" (the default, with waydroid-bt-proxy installed): the host keeps the
+# controller and Android gets an emulated one whose devices are the host's,
+# so Ubuntu's Bluetooth goes on while Android uses Bluetooth. "exclusive":
+# Android gets the controller itself, as above.
 set -eu
 deny=/var/lib/waydroid/bluetooth-handover.disabled
+mode_file=/var/lib/waydroid/bluetooth-handover.mode
 
 need_root() {
     if [ "$(id -u)" != 0 ]; then
@@ -36,15 +42,25 @@ off)
     fi
     echo "Refused: Android's Bluetooth cannot turn on; the controller stays with Ubuntu."
     ;;
+shared|exclusive)
+    need_root "$@"
+    mkdir -p /var/lib/waydroid
+    echo "$1" > "$mode_file"
+    echo "Android's Bluetooth: $1 (from the next time it is turned on in Android)"
+    ;;
 status)
+    mode=$(cat "$mode_file" 2>/dev/null || echo shared)
+    [ -x /usr/libexec/waydroid-bt-proxy ] || mode=exclusive
     if [ -e "$deny" ]; then
         echo "off: the Bluetooth controller stays with Ubuntu"
+    elif [ "$mode" = exclusive ]; then
+        echo "on, exclusive: turning Bluetooth on in Android takes the controller"
     else
-        echo "on: turning Bluetooth on in Android takes the controller"
+        echo "on, shared: Android uses Bluetooth through Ubuntu's, both at once"
     fi
     ;;
 *)
-    echo "usage: waydroid-bluetooth on|off|status" >&2
+    echo "usage: waydroid-bluetooth on|off|shared|exclusive|status" >&2
     exit 2
     ;;
 esac
