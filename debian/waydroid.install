@@ -8,3 +8,4 @@ debian/bt/waydroid-bt-broker.service /lib/systemd/system
 debian/manager/waydroid-manager-helper /usr/libexec
 debian/manager/id.waydro.manager.policy /usr/share/polkit-1/actions
 debian/manager/id.waydro.manager.rules /usr/share/polkit-1/rules.d
+debian/proxy/90-waydroid-http-proxy /usr/lib/NetworkManager/dispatcher.d
