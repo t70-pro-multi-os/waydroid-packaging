@@ -62,7 +62,8 @@ def check(what, got, want):
 class Host:
     """A faked host: its GPU nodes, its Android properties, its waydroid.cfg."""
 
-    def __init__(self, vendor_type="HALIUM_16", vendor_gpu=False, render_driver=None, graphics=None):
+    def __init__(self, vendor_type="HALIUM_16", vendor_gpu=False, render_driver=None, graphics=None,
+                 allocator=True):
         self.dir = tempfile.mkdtemp(prefix="waydroid-graphics-")
         self.args = types.SimpleNamespace(
             config=self.dir + "/waydroid.cfg", work=self.dir, images_path=self.dir + "/images",
@@ -97,7 +98,7 @@ class Host:
         helpers.props.host_list = lambda args, prefix="": (
             {"ro.vendor.arm.egl.configs": "1"} if halium else {})
         FakeServiceManager.services = {
-            "/dev/binder": ["android.hardware.graphics.allocator.IAllocator/default"]} if halium else {}
+            "/dev/binder": ["android.hardware.graphics.allocator.IAllocator/default"]} if halium and allocator else {}
         helpers.lxc.find_host_codec2_stores = lambda: ["android.hardware.media.c2.IComponentStore/default"] if halium else []
 
     def base_props(self):
@@ -115,11 +116,17 @@ class Host:
         real_manifest, helpers.lxc.generate_host_manifest = (
             helpers.lxc.generate_host_manifest,
             lambda args: None if helpers.gpu.mainline(args) else "/manifest_host.xml")
+        # the empty permission file is moved into the LXC directory as root
+        real_user, helpers.run.user = helpers.run.user, lambda args, cmd, **kw: os.replace(cmd[1], cmd[2])
+        real_lxc, tools.config.defaults["lxc"] = tools.config.defaults["lxc"], self.dir + "/lxc"
+        os.makedirs(self.dir + "/lxc/waydroid", exist_ok=True)
         try:
             helpers.lxc.generate_nodes_lxc_config(self.args)
         finally:
             helpers.lxc.add_node_entry = real
             helpers.lxc.generate_host_manifest = real_manifest
+            helpers.run.user = real_user
+            tools.config.defaults["lxc"] = real_lxc
         return entries
 
     def mounts(self):
@@ -163,6 +170,10 @@ for name, kw, want in (
         ("vendor GPU driver", dict(vendor_gpu=True), ("host", False, False)),
         ("vendor GPU driver and a render node", dict(vendor_gpu=True, render_driver="msm"), ("host", False, False)),
         ("mainline GPU driver", dict(render_driver="panfrost"), ("mesa", True, False)),
+        ("mainline GPU driver, host allocator down", dict(render_driver="panfrost", allocator=False),
+         ("mesa-gbm", True, True)),
+        ("mesa asked for, host allocator down", dict(render_driver="panfrost", allocator=False, graphics="mesa"),
+         ("mesa", True, False)),
         ("no GPU node at all", dict(), ("host", False, False)),
         ("render node of a driver without Mesa", dict(render_driver="mediatek-drm"), ("host", False, False)),
         ("mesa-gbm asked for", dict(render_driver="panfrost", graphics="mesa-gbm"), ("mesa-gbm", True, True)),
@@ -188,6 +199,7 @@ nodes = host.nodes()
 check("host: host binder", ("/dev/binder", "dev/host_binder") in nodes, True)
 check("host: host vendor", (os.path.realpath("/vendor"), "vendor_extra") in nodes, True)
 check("host: host HALs declared", ("/manifest_host.xml", "vendor/etc/vintf/manifest/manifest_host.xml") in nodes, True)
+check("host: no feature hidden", [n for n in nodes if "permissions/android.hardware." in str(n[1])], [])
 open(host.args.images_path + "/vendor.img", "w").close()
 mounts = host.mounts()
 check("host: vendor image", ("mount", host.args.images_path + "/vendor.img") in mounts, True)
@@ -233,16 +245,12 @@ check("mesa: host odm bound", ("bind", "/odm") in mounts, True)
 
 # Vulkan taken away in waydroid.cfg: no driver named, no Vulkan features
 check("mesa: Vulkan features left alone", [n for n in nodes if "vulkan" in str(n[1])], [])
+check("mesa: no Android Extension Pack with panfrost",
+      [n[1] for n in nodes if "opengles" in str(n[1])], ["vendor/etc/permissions/android.hardware.opengles.aep.xml"])
 cfg = tools.config.load(host.args)
 cfg["properties"]["ro.hardware.vulkan"] = ""
 tools.config.save(host.args, cfg)
-real_user, helpers.run.user = helpers.run.user, lambda args, cmd, **kw: os.replace(cmd[1], host.dir + "/empty_permission.xml")
-real_lxc, tools.config.defaults["lxc"] = tools.config.defaults["lxc"], host.dir + "/lxc"
-try:
-    nodes = host.nodes()
-finally:
-    helpers.run.user = real_user
-    tools.config.defaults["lxc"] = real_lxc
+nodes = host.nodes()
 check("mesa, no Vulkan: features hidden", sorted(n[1] for n in nodes if "vulkan" in str(n[1])),
       ["vendor/etc/permissions/android.hardware.vulkan." + f + ".xml" for f in ("compute", "level", "version")])
 check("mesa, no Vulkan: no driver named", host.base_props().get("ro.hardware.vulkan"), "")
@@ -265,6 +273,11 @@ check("mesa-gbm: render node", ("/dev/dri/renderD128", None) in nodes, True)
 check("mesa-gbm: no host binder", [n for n in nodes if n[1] in ("dev/host_binder", "dev/host_hwbinder")], [])
 check("mesa-gbm: no host vendor", [n for n in nodes if n[1] == "vendor_extra"], [])
 check("mesa-gbm: no host HALs declared", [n for n in nodes if n[0] == "/manifest_host.xml"], [])
+check("mesa-gbm: no Android Extension Pack with panfrost",
+      [n[1] for n in nodes if "opengles" in str(n[1])], ["vendor/etc/permissions/android.hardware.opengles.aep.xml"])
+host2 = Host(render_driver="msm", graphics="mesa-gbm")
+check("mesa-gbm with freedreno: the Android Extension Pack stays",
+      [n[1] for n in host2.nodes() if "opengles" in str(n[1])], [])
 os.makedirs(host.args.images_path + "/mesa")
 open(host.args.images_path + "/mesa/vendor.img", "w").close()
 mounts = host.mounts()

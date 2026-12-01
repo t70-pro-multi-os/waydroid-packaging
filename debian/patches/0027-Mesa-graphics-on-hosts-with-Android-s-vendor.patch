@@ -16,8 +16,9 @@ Description: Mesa graphics on hosts with Android's vendor
             host HALs, as on a mainline host: for a host allocator that does
             not work without the vendor's GPU driver.
   auto      (default) told at every start: host with a vendor GPU device node
-            (/dev/mali0, /dev/kgsl-3d0, /dev/pvr_sync), else mesa with a
-            render node of a driver the images have Mesa for.
+            (/dev/mali0, /dev/kgsl-3d0, /dev/pvr_sync); else, with a render
+            node of a driver the images have Mesa for, mesa when the host's
+            allocator service runs and mesa-gbm when it does not.
  .
  The vendor image with Mesa is the mainline hosts' one: the channel's
  MAINLINE.json next to the host's own vendor type. It is fetched when it is
@@ -31,8 +32,10 @@ Description: Mesa graphics on hosts with Android's vendor
  is "mesa", Vulkan and the OpenGL ES version are Mesa's for the render
  node's driver (3.1 for panfrost, not the vendor driver's 3.2), the Mali
  properties are left out, and the interface and the compositor draw with
- OpenGL ES whatever Vulkan driver the image has. waydroid status shows the
- mode. A mainline host is as before.
+ OpenGL ES whatever Vulkan driver the image has. The Android Extension Pack
+ the image declares for Mesa is taken back for the drivers without geometry
+ and tessellation shaders (panfrost). waydroid status shows the mode. A
+ mainline host is as before.
  .
  An empty ro.hardware.vulkan in waydroid.cfg [properties] takes Vulkan away:
  no driver is named and the Vulkan feature files are covered with an empty
@@ -119,7 +122,7 @@ Index: src/tools/helpers/gpu.py
 ===================================================================
 --- src.orig/tools/helpers/gpu.py
 +++ src/tools/helpers/gpu.py
-@@ -1,10 +1,31 @@
+@@ -1,10 +1,43 @@
  import glob
  import os
  from contextlib import suppress
@@ -148,13 +151,35 @@ Index: src/tools/helpers/gpu.py
 +MESA_VENDOR_TYPE = "MAINLINE"
 +GRAPHICS_MODES = ["host", "mesa", "mesa-gbm"]
 +
++# The host's graphics allocator, as its service managers list it
++HOST_ALLOCATORS = [
++    ("/dev/binder", "android.hardware.graphics.allocator.IAllocator/default"),
++    ("/dev/hwbinder", "android.hardware.graphics.allocator@4.0::IAllocator/default"),
++    ("/dev/hwbinder", "android.hardware.graphics.allocator@3.0::IAllocator/default"),
++    ("/dev/hwbinder", "android.hardware.graphics.allocator@2.0::IAllocator/default"),
++]
++
++# Mesa's drivers without the Android Extension Pack (geometry and
++# tessellation shaders), which the images' vendor declares for Mesa
++MESA_WITHOUT_AEP = ["panfrost", "panthor", "v3d", "lima", "vc4"]
++
  def getMinor(args, dev):
      return tools.helpers.props.file_get(args, "/sys/class/drm/{}/uevent".format(dev), "MINOR")
  
-@@ -34,6 +55,54 @@ def getDriNode(args):
+@@ -34,6 +67,68 @@ def getDriNode(args):
              return node, getCardFromRender(args, renderDev)
      return "", ""
  
++def host_allocator_runs():
++    """Whether the host's graphics allocator service is up. Some need the
++    vendor's GPU driver and do not start with a mainline one."""
++    import gbinder
++    for node, name in HOST_ALLOCATORS:
++        with suppress(Exception):
++            if name in gbinder.ServiceManager(node).list_sync():
++                return True
++    return False
++
 +def graphics(args):
 +    """How Android draws on a host with Android's vendor (Halium).
 +
@@ -173,8 +198,9 @@ Index: src/tools/helpers/gpu.py
 +                that does not work without the vendor's GPU driver
 +
 +    [waydroid] graphics in waydroid.cfg names one, or "auto" (the default)
-+    for what the kernel shows at this start: "host" with a vendor GPU device
-+    node, else "mesa" with a render node of a driver Mesa has.
++    for what the host shows at this start: "host" with a vendor GPU device
++    node; else, with a render node of a driver Mesa has, "mesa" when the
++    host's allocator service runs and "mesa-gbm" when it does not.
 +    """
 +    cfg = tools.config.load(args)
 +    if cfg["waydroid"]["vendor_type"] == MESA_VENDOR_TYPE:
@@ -186,7 +212,7 @@ Index: src/tools/helpers/gpu.py
 +        return "host"
 +    render, _ = getDriNode(args)
 +    if render != "" and getKernelDriver(args, os.path.basename(render)) in MESA_KERNEL_DRIVERS:
-+        return "mesa"
++        return "mesa" if host_allocator_runs() else "mesa-gbm"
 +    return "host"
 +
 +def mesa_graphics(args):
@@ -202,6 +228,9 @@ Index: src/tools/helpers/gpu.py
 +
 +def getOpenGLESVersion(args, dev):
 +    return MESA_OPENGLES_VERSIONS.get(getKernelDriver(args, dev), "196610")
++
++def hasExtensionPack(args, dev):
++    return getKernelDriver(args, dev) not in MESA_WITHOUT_AEP
 +
  def getVulkanDriver(args, dev):
      mapping = {
@@ -419,7 +448,7 @@ Index: src/tools/helpers/lxc.py
          if not make_entry("/dev/hwbinder", "dev/host_hwbinder"):
              raise OSError('Binder node "hwbinder" of host not found')
          # Host AIDL services are reached over this one; the image lists
-@@ -350,6 +354,20 @@ def generate_nodes_lxc_config(args):
+@@ -350,6 +354,29 @@ def generate_nodes_lxc_config(args):
      make_entry(tools.config.defaults["host_perms"],
                 "vendor/etc/host-permissions", options="bind,optional 0 0")
  
@@ -427,20 +456,29 @@ Index: src/tools/helpers/lxc.py
 +    # [properties]): then no Vulkan features either, or apps would ask for a
 +    # driver that is not there. With the host's vendor bound the image
 +    # leaves this to us (its waydroid-init does it on mainline hosts).
++    hidden_features = []
 +    if tools.config.load(args)["properties"].get("ro.hardware.vulkan") == "":
++        hidden_features += ["vulkan.level", "vulkan.version", "vulkan.compute"]
++    # The vendor image with Mesa declares the Android Extension Pack, which
++    # not every Mesa driver has (panfrost: no geometry and tessellation
++    # shaders).
++    if tools.helpers.gpu.mesa_graphics(args) and render \
++            and not tools.helpers.gpu.hasExtensionPack(args, os.path.basename(render)):
++        hidden_features.append("opengles.aep")
++    if hidden_features:
 +        empty = tools.config.defaults["lxc"] + "/waydroid/empty_permission.xml"
 +        tmp_path = args.work + "/empty_permission.xml"
 +        with open(tmp_path, "w") as f:
 +            f.write('<?xml version="1.0" encoding="utf-8"?>\n<permissions/>\n')
 +        tools.helpers.run.user(args, ["mv", tmp_path, empty])
-+        for feature in ["level", "version", "compute"]:
-+            make_entry(empty, "vendor/etc/permissions/android.hardware.vulkan." + feature + ".xml",
++        for feature in hidden_features:
++            make_entry(empty, "vendor/etc/permissions/android.hardware." + feature + ".xml",
 +                       options="bind,optional 0 0")
 +
      # Declare the host HALs, over the placeholder fragment in the image
      host_manifest = generate_host_manifest(args)
      if host_manifest:
-@@ -506,7 +524,7 @@ def make_base_props(args):
+@@ -506,7 +533,7 @@ def make_base_props(args):
          return ""
  
      def find_hidl(intf):
@@ -449,7 +487,7 @@ Index: src/tools/helpers/lxc.py
              return False
  
          try:
-@@ -516,7 +534,7 @@ def make_base_props(args):
+@@ -516,7 +543,7 @@ def make_base_props(args):
              return False
  
      def find_aidl(intf):
@@ -458,7 +496,7 @@ Index: src/tools/helpers/lxc.py
              return False
  
          try:
-@@ -527,6 +545,14 @@ def make_base_props(args):
+@@ -527,6 +554,14 @@ def make_base_props(args):
  
      props = []
  
@@ -473,7 +511,7 @@ Index: src/tools/helpers/lxc.py
      if not os.path.exists("/dev/ashmem"):
          props.append("sys.use_memfd=true")
  
-@@ -534,10 +560,10 @@ def make_base_props(args):
+@@ -534,10 +569,10 @@ def make_base_props(args):
      props.append("ro.adb.secure=1")
      props.append("ro.debuggable=0")
  
@@ -486,7 +524,7 @@ Index: src/tools/helpers/lxc.py
      if not gralloc:
          if find_hidl("android.hardware.graphics.allocator@4.0::IAllocator/default"):
              gralloc = "android"
-@@ -554,21 +580,28 @@ def make_base_props(args):
+@@ -554,21 +589,28 @@ def make_base_props(args):
          props.append("debug.stagefright.ccodec=0")
      props.append("ro.hardware.gralloc=" + gralloc)
  
@@ -518,7 +556,7 @@ Index: src/tools/helpers/lxc.py
          props.append("media.c2.hal.selection=aidl")
          # The image ranks the container's ffmpeg store first (rank 0), for
          # hosts without hardware decoders. Its video decoders decode on the
-@@ -577,13 +610,13 @@ def make_base_props(args):
+@@ -577,13 +619,13 @@ def make_base_props(args):
          # their rank.
          props.append("debug.ffmpeg-codec2.rank.video=65536")
  
@@ -534,7 +572,7 @@ Index: src/tools/helpers/lxc.py
      if not vulkan and dri:
          vulkan = tools.helpers.gpu.getVulkanDriver(args, os.path.basename(dri))
      if vulkan:
-@@ -595,28 +628,34 @@ def make_base_props(args):
+@@ -595,28 +637,34 @@ def make_base_props(args):
          if camera != "":
              props.append("ro.hardware.camera=" + camera)
          else:

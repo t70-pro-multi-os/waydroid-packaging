@@ -4,10 +4,12 @@ waydroid (1.6.3-0ubports1+t70pro21) unstable; urgency=medium
     GPU runs a mainline kernel driver (a Mali with panfrost, no kbase).
     [waydroid] graphics in waydroid.cfg: host, mesa (Mesa draws, the host's
     allocator and HALs stay), mesa-gbm (as on a mainline host), or auto (the
-    default), told from the GPU device nodes at every start. The vendor
+    default), told at every start from the GPU device nodes and from whether
+    the host's allocator service runs (mesa-gbm when it does not). The vendor
     image with Mesa is the channel's MAINLINE one, kept next to the host's
     in <images>/mesa. waydroid status shows the mode. An empty
     ro.hardware.vulkan in [properties] takes Vulkan and its features away.
+    No Android Extension Pack feature with panfrost.
   * debian/tests/graphics-modes: the modes against a faked host (nodes,
     properties, images, mounts), as an autopkgtest.
 
