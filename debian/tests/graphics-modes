@@ -1,0 +1,310 @@
+#!/usr/bin/python3
+# The graphics modes of a host with Android's vendor (0027): which one a
+# start takes, and what the LXC nodes, the properties, the images and the
+# mounts then are. Nothing is mounted or started: the host is faked.
+#   debian/tests/graphics-modes [tools dir's parent, default /usr/lib/waydroid]
+import glob
+import hashlib
+import json
+import logging
+import os
+import shutil
+import sys
+import tempfile
+import types
+import zipfile
+
+sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 else "/usr/lib/waydroid")
+
+
+class FakeServiceManager:
+    services = {}
+
+    def __init__(self, node):
+        self.node = node
+
+    def list_sync(self):
+        return FakeServiceManager.services.get(self.node, [])
+
+
+try:
+    import gbinder  # noqa: F401
+except ImportError:
+    sys.modules["gbinder"] = types.ModuleType("gbinder")
+sys.modules["gbinder"].ServiceManager = FakeServiceManager
+
+import tools.config  # noqa: E402
+from tools import helpers  # noqa: E402
+
+# The level Waydroid's own logging setup adds
+if not hasattr(logging, "verbose"):
+    logging.verbose = logging.debug
+
+
+def download(args, url, prefix, cache=True, **kw):
+    """helpers.http.download for a file:// channel, without its progress
+    display and its cache directory."""
+    path = args.work + "/" + prefix
+    shutil.copyfile(url[len("file://"):], path)
+    return path
+
+
+helpers.http.download = download
+
+failures = []
+
+
+def check(what, got, want):
+    if got != want:
+        failures.append("{}: {!r}, not {!r}".format(what, got, want))
+
+
+class Host:
+    """A faked host: its GPU nodes, its Android properties, its waydroid.cfg."""
+
+    def __init__(self, vendor_type="HALIUM_16", vendor_gpu=False, render_driver=None, graphics=None):
+        self.dir = tempfile.mkdtemp(prefix="waydroid-graphics-")
+        self.args = types.SimpleNamespace(
+            config=self.dir + "/waydroid.cfg", work=self.dir, images_path=self.dir + "/images",
+            vendor_type=vendor_type, system_ota="file://" + self.dir + "/ota/system/lineage/waydroid_arm64/GAPPS.json",
+            vendor_ota="file://" + self.dir + "/ota/vendor/waydroid_arm64/" + vendor_type + ".json",
+            arch="arm64", session=None,
+            BINDER_DRIVER="anbox-binder", VNDBINDER_DRIVER="anbox-vndbinder", HWBINDER_DRIVER="anbox-hwbinder")
+        os.makedirs(self.args.images_path)
+        cfg = tools.config.load(self.args)
+        cfg["waydroid"]["vendor_type"] = vendor_type
+        cfg["waydroid"]["images_path"] = self.args.images_path
+        cfg["waydroid"]["system_ota"] = self.args.system_ota
+        cfg["waydroid"]["vendor_ota"] = self.args.vendor_ota
+        if graphics:
+            cfg["waydroid"]["graphics"] = graphics
+        tools.config.save(self.args, cfg)
+        mali = self.dir + "/mali0"
+        if vendor_gpu:
+            open(mali, "w").close()
+        helpers.gpu.VENDOR_GPU_NODES = [mali]
+        render = "/dev/dri/renderD128" if render_driver else ""
+        helpers.gpu.getDriNode = lambda args: (render, "/dev/dri/card1" if render else "")
+        helpers.gpu.getKernelDriver = lambda args, dev: render_driver or ""
+        halium = vendor_type != "MAINLINE"
+        self.props = {
+            "ro.hardware.egl": "mali", "ro.opengles.version": "196610", "ro.treble.enabled": "true",
+            "media.settings.xml": "/vendor/etc/media_profiles_mediatek.xml",
+            "ro.vendor.extension_library": "/vendor/lib64/libext.so",
+            "debug.stagefright.ccodec": "4",
+        } if halium else {}
+        helpers.props.host_get = lambda args, prop: self.props.get(prop, "")
+        helpers.props.host_list = lambda args, prefix="": (
+            {"ro.vendor.arm.egl.configs": "1"} if halium else {})
+        FakeServiceManager.services = {
+            "/dev/binder": ["android.hardware.graphics.allocator.IAllocator/default"]} if halium else {}
+        helpers.lxc.find_host_codec2_stores = lambda: ["android.hardware.media.c2.IComponentStore/default"] if halium else []
+
+    def base_props(self):
+        helpers.lxc.make_base_props(self.args)
+        with open(self.dir + "/waydroid_base.prop") as f:
+            return dict(line.rstrip("\n").split("=", 1) for line in f)
+
+    def nodes(self):
+        entries = []
+
+        def add(nodes, src, dist, mnt_type, options, check):
+            entries.append((src, dist))
+            return True
+        real, helpers.lxc.add_node_entry = helpers.lxc.add_node_entry, add
+        real_manifest, helpers.lxc.generate_host_manifest = (
+            helpers.lxc.generate_host_manifest,
+            lambda args: None if helpers.gpu.mainline(args) else "/manifest_host.xml")
+        try:
+            helpers.lxc.generate_nodes_lxc_config(self.args)
+        finally:
+            helpers.lxc.add_node_entry = real
+            helpers.lxc.generate_host_manifest = real_manifest
+        return entries
+
+    def mounts(self):
+        calls = []
+        real = (helpers.mount.mount, helpers.mount.mount_overlay, helpers.mount.bind,
+                helpers.mount.bind_file, helpers.mount.ismount, helpers.images.make_prop, os.path.isdir)
+        helpers.mount.mount = lambda args, source, destination, **kw: calls.append(("mount", source))
+        helpers.mount.mount_overlay = lambda args, lower, destination, upper_dir=None, work_dir=None, **kw: \
+            calls.append(("overlay", destination.rsplit("/rootfs", 1)[1] or "/", upper_dir))
+        helpers.mount.bind = lambda args, source, destination: calls.append(("bind", source))
+        helpers.mount.bind_file = lambda args, source, destination: None
+        helpers.mount.ismount = lambda path: path == "/odm"
+        helpers.images.make_prop = lambda args, cfg, path: None
+        host_dirs = ("/vendor/lib/egl", "/vendor/lib64/egl", "/odm")
+        os.path.isdir = lambda path: path in host_dirs or real[6](path)
+        try:
+            helpers.images.mount_rootfs(self.args, self.args.images_path, {})
+        finally:
+            (helpers.mount.mount, helpers.mount.mount_overlay, helpers.mount.bind,
+             helpers.mount.bind_file, helpers.mount.ismount, helpers.images.make_prop, os.path.isdir) = real
+        return calls
+
+
+def channel(host, vendor_type, datetime, content):
+    """A vendor channel file and its zip, as waydroid/package-ota.sh lays them out."""
+    ota = host.dir + "/ota"
+    os.makedirs(ota + "/vendor/waydroid_arm64", exist_ok=True)
+    os.makedirs(ota + "/files", exist_ok=True)
+    name = "vendor-{}-{}.zip".format(vendor_type, datetime)
+    with zipfile.ZipFile(ota + "/files/" + name, "w") as z:
+        z.writestr("vendor.img", content)
+    with open(ota + "/files/" + name, "rb") as f:
+        digest = hashlib.sha256(f.read()).hexdigest()
+    with open(ota + "/vendor/waydroid_arm64/" + vendor_type + ".json", "w") as f:
+        json.dump({"response": [{"datetime": datetime, "filename": name, "id": digest,
+                                 "url": "file://" + ota + "/files/" + name}]}, f)
+
+
+# Which mode a start takes
+for name, kw, want in (
+        ("vendor GPU driver", dict(vendor_gpu=True), ("host", False, False)),
+        ("vendor GPU driver and a render node", dict(vendor_gpu=True, render_driver="msm"), ("host", False, False)),
+        ("mainline GPU driver", dict(render_driver="panfrost"), ("mesa", True, False)),
+        ("no GPU node at all", dict(), ("host", False, False)),
+        ("render node of a driver without Mesa", dict(render_driver="mediatek-drm"), ("host", False, False)),
+        ("mesa-gbm asked for", dict(render_driver="panfrost", graphics="mesa-gbm"), ("mesa-gbm", True, True)),
+        ("host asked for", dict(render_driver="panfrost", graphics="host"), ("host", False, False)),
+        ("mesa asked for", dict(vendor_gpu=True, graphics="mesa"), ("mesa", True, False)),
+        ("an unknown value", dict(render_driver="panfrost", graphics="vulkan"), ("mesa", True, False)),
+        ("mainline host", dict(vendor_type="MAINLINE", render_driver="panfrost"), ("host", False, True))):
+    host = Host(**kw)
+    check(name, (helpers.gpu.graphics(host.args), helpers.gpu.mesa_graphics(host.args),
+                 helpers.gpu.mainline(host.args)), want)
+
+# host: everything from the host's vendor, as before
+host = Host(vendor_gpu=True)
+props = host.base_props()
+check("host: EGL", props.get("ro.hardware.egl"), "mali")
+check("host: gralloc", props.get("ro.hardware.gralloc"), "android")
+check("host: OpenGL ES", props.get("ro.opengles.version"), "196610")
+check("host: Mali properties", props.get("ro.vendor.arm.egl.configs"), "1")
+check("host: codec stores", props.get("media.c2.hal.selection"), "aidl")
+check("host: renderer left alone", "debug.hwui.renderer" in props, False)
+check("host: vendor channel", props.get("waydroid.vendor_ota"), host.args.vendor_ota)
+nodes = host.nodes()
+check("host: host binder", ("/dev/binder", "dev/host_binder") in nodes, True)
+check("host: host vendor", (os.path.realpath("/vendor"), "vendor_extra") in nodes, True)
+check("host: host HALs declared", ("/manifest_host.xml", "vendor/etc/vintf/manifest/manifest_host.xml") in nodes, True)
+open(host.args.images_path + "/vendor.img", "w").close()
+mounts = host.mounts()
+check("host: vendor image", ("mount", host.args.images_path + "/vendor.img") in mounts, True)
+check("host: vendor overlay", ("overlay", "/vendor", tools.config.defaults["overlay_rw"] + "/vendor") in mounts, True)
+check("host: host EGL bound", ("bind", "/vendor/lib64/egl") in mounts, True)
+check("host: host odm bound", ("bind", "/odm") in mounts, True)
+
+# mesa: Mesa draws, the host's allocator and HALs stay
+host = Host(render_driver="panfrost")
+props = host.base_props()
+check("mesa: EGL", props.get("ro.hardware.egl"), "mesa")
+check("mesa: gralloc", props.get("ro.hardware.gralloc"), "android")
+check("mesa: Vulkan", props.get("ro.hardware.vulkan"), "panfrost")
+check("mesa: OpenGL ES", props.get("ro.opengles.version"), "196609")
+check("mesa: no Mali properties", "ro.vendor.arm.egl.configs" in props, False)
+check("mesa: codec stores", props.get("media.c2.hal.selection"), "aidl")
+check("mesa: media profiles", props.get("media.settings.xml"), "/vendor_extra/etc/media_profiles_mediatek.xml")
+check("mesa: interface on OpenGL ES", props.get("debug.hwui.renderer"), "skiagl")
+check("mesa: compositor on OpenGL ES", props.get("debug.renderengine.backend"), "skiaglthreaded")
+check("mesa: no gbm device", "gralloc.gbm.device" in props, False)
+check("mesa: vendor channel", props.get("waydroid.vendor_ota"),
+      host.args.vendor_ota.replace("HALIUM_16.json", "MAINLINE.json"))
+nodes = host.nodes()
+check("mesa: render node", ("/dev/dri/renderD128", None) in nodes, True)
+check("mesa: host binder", ("/dev/binder", "dev/host_binder") in nodes, True)
+check("mesa: host vendor", (os.path.realpath("/vendor"), "vendor_extra") in nodes, True)
+check("mesa: host HALs declared", ("/manifest_host.xml", "vendor/etc/vintf/manifest/manifest_host.xml") in nodes, True)
+open(host.args.images_path + "/vendor.img", "w").close()
+try:
+    host.mounts()
+    check("mesa: start without the Mesa vendor image", "started", "refused")
+except RuntimeError as e:
+    check("mesa: what is missing is named", "mesa/vendor.img" in str(e) and "waydroid upgrade" in str(e), True)
+os.makedirs(host.args.images_path + "/mesa")
+open(host.args.images_path + "/mesa/vendor.img", "w").close()
+mounts = host.mounts()
+check("mesa: vendor image", ("mount", host.args.images_path + "/mesa/vendor.img") in mounts, True)
+check("mesa: not the host one", ("mount", host.args.images_path + "/vendor.img") in mounts, False)
+check("mesa: vendor overlay", ("overlay", "/vendor", tools.config.defaults["overlay_rw"] + "/vendor-mesa") in mounts, True)
+check("mesa: system overlay", ("overlay", "/", tools.config.defaults["overlay_rw"] + "/system") in mounts, True)
+check("mesa: host EGL not bound", [m for m in mounts if m[0] == "bind" and "egl" in m[1]], [])
+check("mesa: host odm bound", ("bind", "/odm") in mounts, True)
+
+# mesa-gbm: as on a mainline host
+host = Host(render_driver="panfrost", graphics="mesa-gbm")
+props = host.base_props()
+check("mesa-gbm: EGL", props.get("ro.hardware.egl"), "mesa")
+check("mesa-gbm: gralloc", props.get("ro.hardware.gralloc"), "gbm")
+check("mesa-gbm: gbm device", props.get("gralloc.gbm.device"), "/dev/dri/renderD128")
+check("mesa-gbm: Vulkan", props.get("ro.hardware.vulkan"), "panfrost")
+check("mesa-gbm: OpenGL ES", props.get("ro.opengles.version"), "196609")
+check("mesa-gbm: no host codec stores", "media.c2.hal.selection" in props, False)
+check("mesa-gbm: no host media profiles", "media.settings.xml" in props, False)
+check("mesa-gbm: no host extension library", "ro.vendor.extension_library" in props, False)
+check("mesa-gbm: no Mali properties", "ro.vendor.arm.egl.configs" in props, False)
+check("mesa-gbm: mainline VNDK", props.get("ro.vndk.lite"), "true")
+nodes = host.nodes()
+check("mesa-gbm: render node", ("/dev/dri/renderD128", None) in nodes, True)
+check("mesa-gbm: no host binder", [n for n in nodes if n[1] in ("dev/host_binder", "dev/host_hwbinder")], [])
+check("mesa-gbm: no host vendor", [n for n in nodes if n[1] == "vendor_extra"], [])
+check("mesa-gbm: no host HALs declared", [n for n in nodes if n[0] == "/manifest_host.xml"], [])
+os.makedirs(host.args.images_path + "/mesa")
+open(host.args.images_path + "/mesa/vendor.img", "w").close()
+mounts = host.mounts()
+check("mesa-gbm: vendor image", ("mount", host.args.images_path + "/mesa/vendor.img") in mounts, True)
+check("mesa-gbm: nothing of the host bound", [m for m in mounts if m[0] == "bind"], [])
+
+# A mainline host is as before
+host = Host(vendor_type="MAINLINE", render_driver="panfrost")
+props = host.base_props()
+check("mainline host: gralloc", props.get("ro.hardware.gralloc"), "gbm")
+check("mainline host: EGL", props.get("ro.hardware.egl"), "mesa")
+check("mainline host: OpenGL ES", props.get("ro.opengles.version"), "196610")
+check("mainline host: renderer left alone", "debug.hwui.renderer" in props, False)
+check("mainline host: vendor channel", props.get("waydroid.vendor_ota"), host.args.vendor_ota)
+open(host.args.images_path + "/vendor.img", "w").close()
+mounts = host.mounts()
+check("mainline host: vendor image", ("mount", host.args.images_path + "/vendor.img") in mounts, True)
+check("mainline host: vendor overlay", ("overlay", "/vendor", tools.config.defaults["overlay_rw"] + "/vendor") in mounts, True)
+
+# The Mesa vendor image comes from the mainline hosts' channel, when it is
+# needed or already there, and only when it is newer
+host = Host(vendor_gpu=True)
+cfg = tools.config.load(host.args)
+check("channel of the Mesa vendor image", helpers.images.mesa_vendor_ota(cfg["waydroid"]["vendor_ota"]),
+      "file://" + host.dir + "/ota/vendor/waydroid_arm64/MAINLINE.json")
+check("vendor GPU driver: not fetched", helpers.images.wants_mesa_vendor(host.args, cfg), False)
+host = Host(render_driver="panfrost")
+cfg = tools.config.load(host.args)
+check("mainline GPU driver: fetched", helpers.images.wants_mesa_vendor(host.args, cfg), True)
+channel(host, "MAINLINE", 100, "mesa 100")
+helpers.images.get_mesa_vendor(host.args, cfg)
+image = host.args.images_path + "/mesa/vendor.img"
+check("fetched image", open(image).read() if os.path.isfile(image) else None, "mesa 100")
+check("its date", tools.config.load(host.args)["waydroid"]["vendor_mesa_datetime"], "100")
+check("the host's vendor date is its own", tools.config.load(host.args)["waydroid"]["vendor_datetime"], "0")
+channel(host, "MAINLINE", 90, "mesa 90")
+helpers.images.get_mesa_vendor(host.args, tools.config.load(host.args))
+check("an older one is not taken", open(image).read(), "mesa 100")
+channel(host, "MAINLINE", 110, "mesa 110")
+helpers.images.get_mesa_vendor(host.args, tools.config.load(host.args))
+check("a newer one is", open(image).read(), "mesa 110")
+os.remove(image)
+helpers.images.get_mesa_vendor(host.args, tools.config.load(host.args))
+check("a removed one comes back", os.path.isfile(image) and open(image).read(), "mesa 110")
+host2 = Host(vendor_gpu=True)
+os.makedirs(host2.args.images_path + "/mesa")
+open(host2.args.images_path + "/mesa/vendor.img", "w").close()
+check("vendor GPU driver, image there: kept up to date",
+      helpers.images.wants_mesa_vendor(host2.args, tools.config.load(host2.args)), True)
+host2 = Host(render_driver="panfrost", graphics="host")
+check("host asked for: not fetched", helpers.images.wants_mesa_vendor(host2.args, tools.config.load(host2.args)), False)
+host2 = Host(render_driver="panfrost")
+helpers.images.get_mesa_vendor(host2.args, tools.config.load(host2.args))
+check("a channel without one", os.path.isfile(host2.args.images_path + "/mesa/vendor.img"), False)
+
+for failure in failures:
+    print("FAIL", failure)
+print("graphics modes: {} failed".format(len(failures)) if failures else "graphics modes: ok")
+sys.exit(1 if failures else 0)

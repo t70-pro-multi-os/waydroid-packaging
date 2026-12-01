@@ -1,3 +1,17 @@
+waydroid (1.6.3-0ubports1+t70pro21) unstable; urgency=medium
+
+  * debian/patches/0027: Mesa graphics on hosts with Android's vendor whose
+    GPU runs a mainline kernel driver (a Mali with panfrost, no kbase).
+    [waydroid] graphics in waydroid.cfg: host, mesa (Mesa draws, the host's
+    allocator and HALs stay), mesa-gbm (as on a mainline host), or auto (the
+    default), told from the GPU device nodes at every start. The vendor
+    image with Mesa is the channel's MAINLINE one, kept next to the host's
+    in <images>/mesa. waydroid status shows the mode.
+  * debian/tests/graphics-modes: the modes against a faked host (nodes,
+    properties, images, mounts), as an autopkgtest.
+
+ -- lexia lim <limlexia@gmail.com>  Wed, 02 Dec 2026 00:40:00 +0900
+
 waydroid (1.6.3-0ubports1+t70pro20) unstable; urgency=medium
 
   * debian/proxy/90-waydroid-http-proxy: the NetworkManager dispatcher that

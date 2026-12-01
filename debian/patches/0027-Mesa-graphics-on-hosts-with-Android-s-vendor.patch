@@ -1,0 +1,553 @@
+Description: Mesa graphics on hosts with Android's vendor
+ A host with Android's vendor (Halium) lends Android its GPU user space:
+ EGL, gralloc and the HALs around them. When its GPU runs a mainline kernel
+ driver instead of the vendor's (a Mali with panfrost and no kbase), the
+ vendor's EGL has no driver to talk to. Android then draws with Mesa, from a
+ second vendor image.
+ .
+ [waydroid] graphics in waydroid.cfg (tools.helpers.gpu.graphics):
+  host      the host's EGL, gralloc and HALs, as before
+  mesa      Mesa for OpenGL ES and Vulkan. Buffers still come from the host's
+            allocator and mapper, and the host's HALs stay (codecs, camera,
+            DRM): they hand out and take those buffers. Mesa imports them by
+            their mapper metadata, the hwcomposer sends them to the compositor
+            as dma-bufs.
+  mesa-gbm  Mesa with the image's own allocator on the render node and no
+            host HALs, as on a mainline host: for a host allocator that does
+            not work without the vendor's GPU driver.
+  auto      (default) told at every start: host with a vendor GPU device node
+            (/dev/mali0, /dev/kgsl-3d0, /dev/pvr_sync), else mesa with a
+            render node of a driver the images have Mesa for.
+ .
+ The vendor image with Mesa is the mainline hosts' one: the channel's
+ MAINLINE.json next to the host's own vendor type. It is fetched when it is
+ needed or already there, into <images>/mesa/vendor.img with its own date
+ (vendor_mesa_datetime), so both images stay installed and a start takes the
+ one that fits the GPU driver the kernel runs. Its overlay is its own
+ (overlay_rw/vendor-mesa). A start that needs it and does not find it says
+ so. Android's updater follows the channel of the image it runs on.
+ .
+ With Mesa the host's EGL directories are not bound over the image's, EGL
+ is "mesa", Vulkan and the OpenGL ES version are Mesa's for the render
+ node's driver (3.1 for panfrost, not the vendor driver's 3.2), the Mali
+ properties are left out, and the interface and the compositor draw with
+ OpenGL ES whatever Vulkan driver the image has. waydroid status shows the
+ mode. A mainline host is as before.
+ .
+ debian/tests/graphics-modes checks all of this against a faked host.
+Author: lexia lim <limlexia@gmail.com>
+Forwarded: no
+Last-Update: 2026-12-02
+---
+Index: src/tools/actions/initializer.py
+===================================================================
+--- src.orig/tools/actions/initializer.py
++++ src/tools/actions/initializer.py
+@@ -121,6 +121,7 @@ def setup_config(args):
+         cfg["waydroid"]["system_datetime"] = tools.config.defaults["system_datetime"]
+     if args.vendor_ota != cfg["waydroid"].get("vendor_ota"):
+         cfg["waydroid"]["vendor_datetime"] = tools.config.defaults["vendor_datetime"]
++        cfg["waydroid"]["vendor_mesa_datetime"] = tools.config.defaults["vendor_mesa_datetime"]
+ 
+     cfg["waydroid"]["vendor_type"] = args.vendor_type
+     cfg["waydroid"]["system_ota"] = args.system_ota
+Index: src/tools/actions/status.py
+===================================================================
+--- src.orig/tools/actions/status.py
++++ src/tools/actions/status.py
+@@ -1,15 +1,23 @@
+ # Copyright 2021 Erfan Abdi
+ # SPDX-License-Identifier: GPL-3.0-or-later
+ import tools.config
++import tools.helpers.gpu
+ import tools.helpers.ipc
+ import tools.helpers.net
+ import dbus
+ 
+ def print_status(args):
+     cfg = tools.config.load(args)
++    def print_graphics():
++        # On a host with Android's vendor: its GPU user space, or the
++        # image's own Mesa (a GPU with a mainline kernel driver)
++        if cfg["waydroid"]["vendor_type"] != tools.helpers.gpu.MESA_VENDOR_TYPE:
++            print("Graphics:\t" + tools.helpers.gpu.graphics(args))
++
+     def print_stopped():
+         print("Session:\tSTOPPED")
+         print("Vendor type:\t" + cfg["waydroid"]["vendor_type"])
++        print_graphics()
+ 
+     try:
+         session = tools.helpers.ipc.DBusContainerService().GetSession()
+@@ -17,6 +25,7 @@ def print_status(args):
+             print("Session:\tRUNNING")
+             print("Container:\t" + session["state"])
+             print("Vendor type:\t" + cfg["waydroid"]["vendor_type"])
++            print_graphics()
+             print("IP address:\t" + (tools.helpers.net.get_device_ip_address() or "UNKNOWN"))
+             print("Session user:\t{}({})".format(session["user_name"], session["user_id"]))
+             print("Wayland display:\t" + session["wayland_display"])
+Index: src/tools/config/__init__.py
+===================================================================
+--- src.orig/tools/config/__init__.py
++++ src/tools/config/__init__.py
+@@ -21,6 +21,8 @@ config_keys = ["arch",
+                "vendor_type",
+                "system_datetime",
+                "vendor_datetime",
++               "vendor_mesa_datetime",
++               "graphics",
+                "suspend_action",
+                "mount_overlays",
+                "auto_adb",
+@@ -35,6 +37,10 @@ defaults = {
+     "vendor_type": "MAINLINE",
+     "system_datetime": "0",
+     "vendor_datetime": "0",
++    "vendor_mesa_datetime": "0",
++    # On a host with Android's vendor: "host", "mesa" or "mesa-gbm", or
++    # "auto" to tell at every start (tools.helpers.gpu.graphics)
++    "graphics": "auto",
+     "preinstalled_images_paths": [
+         "/etc/waydroid-extra/images",
+         "/usr/share/waydroid-extra/images",
+Index: src/tools/helpers/gpu.py
+===================================================================
+--- src.orig/tools/helpers/gpu.py
++++ src/tools/helpers/gpu.py
+@@ -1,10 +1,31 @@
+ import glob
+ import os
+ from contextlib import suppress
++import tools.config
+ import tools.helpers.props
+ 
+ unsupported = ["nvidia"]
+ 
++# Device nodes of the GPU drivers that Android vendors ship user space
++# for (Mali's kbase, Adreno's kgsl, PowerVR)
++VENDOR_GPU_NODES = ["/dev/mali0", "/dev/kgsl-3d0", "/dev/pvr_sync"]
++
++# Mainline GPU drivers the images have Mesa for (waydroid-init's table)
++MESA_KERNEL_DRIVERS = ["panfrost", "panthor", "lima", "msm", "msm_dpu", "v3d",
++                       "vc4", "asahi", "imagination", "tegra"]
++
++# The highest OpenGL ES version of Mesa's drivers that have less than 3.2
++MESA_OPENGLES_VERSIONS = {
++    "panfrost": "196609",
++    "panthor": "196609",
++    "v3d": "196609",
++    "lima": "131072",
++    "vc4": "131072",
++}
++
++MESA_VENDOR_TYPE = "MAINLINE"
++GRAPHICS_MODES = ["host", "mesa", "mesa-gbm"]
++
+ def getMinor(args, dev):
+     return tools.helpers.props.file_get(args, "/sys/class/drm/{}/uevent".format(dev), "MINOR")
+ 
+@@ -34,6 +55,54 @@ def getDriNode(args):
+             return node, getCardFromRender(args, renderDev)
+     return "", ""
+ 
++def graphics(args):
++    """How Android draws on a host with Android's vendor (Halium).
++
++    Such a host lends Android its GPU user space: EGL, gralloc and the HALs
++    around them. When its GPU runs a mainline kernel driver instead of the
++    vendor's (a Mali with panfrost, no kbase), the vendor's EGL has no driver
++    to talk to, and Android draws with Mesa from its own vendor image:
++
++    "host"      the host's EGL, gralloc and HALs (the vendor's GPU driver)
++    "mesa"      Mesa for OpenGL ES and Vulkan; buffers still come from the
++                host's allocator and mapper (Mesa imports them by their
++                mapper metadata) and the host's HALs stay: its codecs, camera
++                and DRM hand out and take those buffers
++    "mesa-gbm"  Mesa with the image's own allocator on the render node and
++                no host HALs, as on a mainline host: for a host allocator
++                that does not work without the vendor's GPU driver
++
++    [waydroid] graphics in waydroid.cfg names one, or "auto" (the default)
++    for what the kernel shows at this start: "host" with a vendor GPU device
++    node, else "mesa" with a render node of a driver Mesa has.
++    """
++    cfg = tools.config.load(args)
++    if cfg["waydroid"]["vendor_type"] == MESA_VENDOR_TYPE:
++        return "host"
++    mode = cfg["waydroid"]["graphics"]
++    if mode in GRAPHICS_MODES:
++        return mode
++    if any(os.path.exists(node) for node in VENDOR_GPU_NODES):
++        return "host"
++    render, _ = getDriNode(args)
++    if render != "" and getKernelDriver(args, os.path.basename(render)) in MESA_KERNEL_DRIVERS:
++        return "mesa"
++    return "host"
++
++def mesa_graphics(args):
++    """Whether Android brings its own Mesa on a host with Android's vendor:
++    the vendor image with Mesa, without the host's EGL."""
++    return graphics(args) != "host"
++
++def mainline(args):
++    """Whether this start takes nothing from a host vendor: a mainline
++    host, or graphics "mesa-gbm" on a host with Android's vendor."""
++    cfg = tools.config.load(args)
++    return cfg["waydroid"]["vendor_type"] == MESA_VENDOR_TYPE or graphics(args) == "mesa-gbm"
++
++def getOpenGLESVersion(args, dev):
++    return MESA_OPENGLES_VERSIONS.get(getKernelDriver(args, dev), "196610")
++
+ def getVulkanDriver(args, dev):
+     mapping = {
+         "i915": "intel",
+Index: src/tools/helpers/images.py
+===================================================================
+--- src.orig/tools/helpers/images.py
++++ src/tools/helpers/images.py
+@@ -7,6 +7,7 @@ import hashlib
+ import shutil
+ import os
+ import tools.config
++import tools.helpers.gpu
+ from contextlib import suppress
+ from xml.etree import ElementTree
+ from tools import helpers
+@@ -23,6 +24,60 @@ def sha256sum(f):
+     return h.hexdigest()
+ 
+ 
++def mesa_vendor_image(images_dir):
++    """The vendor image with Mesa, for a host with Android's vendor whose GPU
++    runs a mainline driver (tools.helpers.gpu.graphics). It sits next to the
++    vendor image for the host's own GPU user space, so the host can start
++    with either GPU driver."""
++    return images_dir + "/mesa/vendor.img"
++
++def mesa_vendor_ota(vendor_ota):
++    """Its channel: the mainline hosts' vendor type, next to the host's."""
++    return vendor_ota.rsplit("/", 1)[0] + "/" + tools.helpers.gpu.MESA_VENDOR_TYPE + ".json"
++
++def wants_mesa_vendor(args, cfg):
++    """On a host with Android's vendor, the vendor image with Mesa is fetched
++    when it is needed (the GPU runs a mainline driver now, or waydroid.cfg
++    asks for Mesa) and kept up to date once it is there."""
++    if cfg["waydroid"]["vendor_type"] == tools.helpers.gpu.MESA_VENDOR_TYPE \
++            or cfg["waydroid"]["graphics"] == "host":
++        return False
++    return tools.helpers.gpu.mesa_graphics(args) \
++        or os.path.isfile(mesa_vendor_image(args.images_path))
++
++def get_mesa_vendor(args, cfg):
++    vendor_ota = mesa_vendor_ota(cfg["waydroid"]["vendor_ota"])
++    vendor_request = helpers.http.retrieve(vendor_ota)
++    if vendor_request[0] != 200:
++        logging.warning("No vendor image with Mesa on the vendor channel: {}, error: {}".format(
++            vendor_ota, vendor_request[0]))
++        return
++    vendor_responses = json.loads(vendor_request[1].decode('utf8'))["response"]
++
++    images_path = os.path.dirname(mesa_vendor_image(args.images_path))
++    installed = int(cfg["waydroid"]["vendor_mesa_datetime"])
++    if not os.path.isfile(mesa_vendor_image(args.images_path)):
++        installed = 0
++    for vendor_response in vendor_responses:
++        if vendor_response['datetime'] > installed:
++            images_zip = helpers.http.download(
++                args, vendor_response['url'], vendor_response['filename'], cache=False)
++            logging.info("Validating vendor image with Mesa")
++            with open(images_zip, 'rb') as f:
++                if sha256sum(f) != vendor_response['id']:
++                    with suppress(OSError):
++                        os.remove(images_zip)
++                    raise ValueError("Downloaded vendor image hash doesn't match, expected: {}".format(
++                        vendor_response['id']))
++                logging.info("Extracting to " + images_path)
++                os.makedirs(images_path, exist_ok=True)
++                with zipfile.ZipFile(f, 'r') as zip_ref:
++                    zip_ref.extractall(images_path)
++            cfg["waydroid"]["vendor_mesa_datetime"] = str(vendor_response['datetime'])
++            tools.config.save(args, cfg)
++            os.remove(images_zip)
++            break
++
+ def get(args):
+     cfg = tools.config.load(args)
+     system_ota = cfg["waydroid"]["system_ota"]
+@@ -80,12 +135,16 @@ def get(args):
+             tools.config.save(args, cfg)
+             os.remove(images_zip)
+             break
++    if wants_mesa_vendor(args, cfg):
++        get_mesa_vendor(args, cfg)
+     remove_overlay(args)
+ 
+-def validate(args, channel, f):
++def validate(args, channel, f, mesa=False):
+     # Verify that the zip comes from the channel
+     cfg = tools.config.load(args)
+     channel_url = cfg["waydroid"][channel]
++    if mesa:
++        channel_url = mesa_vendor_ota(channel_url)
+     channel_request = helpers.http.retrieve(channel_url)
+     if channel_request[0] != 200:
+         return False
+@@ -110,11 +169,15 @@ def replace(args, system_zip, system_tim
+                 logging.warning("Failed to validate update system image, ignoring")
+         os.remove(system_zip)
+     if os.path.exists(vendor_zip):
++        # Android's updater follows the channel of the vendor image it runs
++        # on (waydroid.vendor_ota): with Android's own Mesa, that image
++        mesa = tools.helpers.gpu.mesa_graphics(args)
++        vendor_path = os.path.dirname(mesa_vendor_image(args.images_path)) if mesa else args.images_path
+         with open(vendor_zip, 'rb') as f:
+-            if validate(args, "vendor_ota", f):
++            if validate(args, "vendor_ota", f, mesa):
+                 with zipfile.ZipFile(f, 'r') as zip_ref:
+-                    zip_ref.extractall(args.images_path)
+-                cfg["waydroid"]["vendor_datetime"] = str(vendor_time)
++                    zip_ref.extractall(vendor_path)
++                cfg["waydroid"]["vendor_mesa_datetime" if mesa else "vendor_datetime"] = str(vendor_time)
+             else:
+                 logging.warning("Failed to validate update vendor image, ignoring")
+         os.remove(vendor_zip)
+@@ -179,7 +242,7 @@ def route_declared_host_aidls(args, cfg)
+     """
+     fragment = tools.config.defaults["lxc"] + "/waydroid/manifest_host.xml"
+     conf = tools.config.defaults["rootfs"] + "/system/etc/hostaidls.conf"
+-    if cfg["waydroid"]["vendor_type"] == "MAINLINE" or not os.path.isfile(fragment) or not os.path.isfile(conf):
++    if tools.helpers.gpu.mainline(args) or not os.path.isfile(fragment) or not os.path.isfile(conf):
+         return
+     try:
+         root = ElementTree.parse(fragment).getroot()
+@@ -228,6 +291,21 @@ def overlay_lower_dirs(part):
+ 
+ def mount_rootfs(args, images_dir, session):
+     cfg = tools.config.load(args)
++    # A host with Android's vendor whose GPU runs a mainline driver: the
++    # vendor image with Mesa, with an overlay of its own (what Android or the
++    # user changed in one vendor image is not laid over the other), and
++    # without the host's EGL over the image's
++    mesa = tools.helpers.gpu.mesa_graphics(args)
++    vendor_image = images_dir + "/vendor.img"
++    vendor_overlay = "/vendor"
++    if mesa:
++        vendor_image = mesa_vendor_image(images_dir)
++        vendor_overlay = "/vendor-mesa"
++        if not os.path.isfile(vendor_image):
++            raise RuntimeError("The GPU runs a mainline driver, which takes the vendor image with Mesa"
++                               " ({} is missing): run \"waydroid upgrade\"".format(vendor_image))
++        logging.info("Android's own Mesa: " + vendor_image)
++
+     helpers.mount.mount(args, images_dir + "/system.img",
+                         tools.config.defaults["rootfs"], umount=True)
+     if cfg["waydroid"]["mount_overlays"] == "True":
+@@ -245,28 +323,30 @@ def mount_rootfs(args, images_dir, sessi
+     # Before the container starts: its libbinder reads the allowlist once
+     route_declared_host_aidls(args, cfg)
+ 
+-    helpers.mount.mount(args, images_dir + "/vendor.img",
++    helpers.mount.mount(args, vendor_image,
+                            tools.config.defaults["rootfs"] + "/vendor")
+     if cfg["waydroid"]["mount_overlays"] == "True":
+         helpers.mount.mount_overlay(args, overlay_lower_dirs("/vendor") +
+                                           [tools.config.defaults["rootfs"] + "/vendor"],
+                                     tools.config.defaults["rootfs"] + "/vendor",
+-                                    upper_dir=tools.config.defaults["overlay_rw"] + "/vendor",
+-                                    work_dir=tools.config.defaults["overlay_work"] + "/vendor")
++                                    upper_dir=tools.config.defaults["overlay_rw"] + vendor_overlay,
++                                    work_dir=tools.config.defaults["overlay_work"] + vendor_overlay)
+ 
+-    for egl_path in ["/vendor/lib/egl", "/vendor/lib64/egl"]:
+-        if os.path.isdir(egl_path):
+-            helpers.mount.bind(
+-                args, egl_path, tools.config.defaults["rootfs"] + egl_path)
+-    # By its real path: on Ubuntu Touch /odm is a symlink to /android/odm.
+-    odm = os.path.realpath("/odm")
+-    if helpers.mount.ismount(odm):
+-        helpers.mount.bind(
+-            args, odm, tools.config.defaults["rootfs"] + "/odm_extra")
+-    else:
+-        if os.path.isdir("/vendor/odm"):
++    if not mesa:
++        for egl_path in ["/vendor/lib/egl", "/vendor/lib64/egl"]:
++            if os.path.isdir(egl_path):
++                helpers.mount.bind(
++                    args, egl_path, tools.config.defaults["rootfs"] + egl_path)
++    if not tools.helpers.gpu.mainline(args):
++        # By its real path: on Ubuntu Touch /odm is a symlink to /android/odm.
++        odm = os.path.realpath("/odm")
++        if helpers.mount.ismount(odm):
+             helpers.mount.bind(
+-                args, "/vendor/odm", tools.config.defaults["rootfs"] + "/odm_extra")
++                args, odm, tools.config.defaults["rootfs"] + "/odm_extra")
++        else:
++            if os.path.isdir("/vendor/odm"):
++                helpers.mount.bind(
++                    args, "/vendor/odm", tools.config.defaults["rootfs"] + "/odm_extra")
+ 
+     make_prop(args, session, args.work + "/waydroid.prop")
+     helpers.mount.bind_file(args, args.work + "/waydroid.prop",
+Index: src/tools/helpers/lxc.py
+===================================================================
+--- src.orig/tools/helpers/lxc.py
++++ src/tools/helpers/lxc.py
+@@ -251,7 +251,7 @@ def generate_host_manifest(args):
+     them. It is bind-mounted over an empty placeholder in the vendor image, so
+     declaring a further host HAL needs no image change.
+     """
+-    if args.vendor_type == "MAINLINE":
++    if tools.helpers.gpu.mainline(args):
+         return None
+ 
+     manifest = ElementTree.Element("manifest", {"version": "1.0", "type": "device"})
+@@ -304,7 +304,11 @@ def generate_nodes_lxc_config(args):
+     make_entry("/dev/" + args.VNDBINDER_DRIVER, "dev/vndbinder", check=False)
+     make_entry("/dev/" + args.HWBINDER_DRIVER, "dev/hwbinder", check=False)
+ 
+-    if args.vendor_type != "MAINLINE":
++    # Not with graphics "mesa-gbm" on a host with Android's vendor either
++    # (tools.helpers.gpu.graphics): Android then has its own allocator,
++    # whose buffers the host's HALs do not know, and the image takes a host
++    # with /vendor_extra for one that lends its allocator.
++    if not tools.helpers.gpu.mainline(args):
+         if not make_entry("/dev/hwbinder", "dev/host_hwbinder"):
+             raise OSError('Binder node "hwbinder" of host not found')
+         # Host AIDL services are reached over this one; the image lists
+@@ -506,7 +510,7 @@ def make_base_props(args):
+         return ""
+ 
+     def find_hidl(intf):
+-        if args.vendor_type == "MAINLINE":
++        if mainline:
+             return False
+ 
+         try:
+@@ -516,7 +520,7 @@ def make_base_props(args):
+             return False
+ 
+     def find_aidl(intf):
+-        if args.vendor_type == "MAINLINE":
++        if mainline:
+             return False
+ 
+         try:
+@@ -527,6 +531,14 @@ def make_base_props(args):
+ 
+     props = []
+ 
++    # mainline: nothing below comes from a host vendor (a mainline host, or
++    # graphics "mesa-gbm"). mesa: a host with Android's vendor, but Android
++    # draws with its own Mesa; the host's allocator, media profiles and
++    # codec settings still count unless mainline is set too
++    # (tools.helpers.gpu.graphics).
++    mainline = tools.helpers.gpu.mainline(args)
++    mesa = tools.helpers.gpu.mesa_graphics(args)
++
+     if not os.path.exists("/dev/ashmem"):
+         props.append("sys.use_memfd=true")
+ 
+@@ -534,10 +546,10 @@ def make_base_props(args):
+     props.append("ro.adb.secure=1")
+     props.append("ro.debuggable=0")
+ 
+-    egl = tools.helpers.props.host_get(args, "ro.hardware.egl")
++    egl = "" if mainline else tools.helpers.props.host_get(args, "ro.hardware.egl")
+     dri, _ = tools.helpers.gpu.getDriNode(args)
+ 
+-    gralloc = find_hal("gralloc")
++    gralloc = "" if mainline else find_hal("gralloc")
+     if not gralloc:
+         if find_hidl("android.hardware.graphics.allocator@4.0::IAllocator/default"):
+             gralloc = "android"
+@@ -554,21 +566,28 @@ def make_base_props(args):
+         props.append("debug.stagefright.ccodec=0")
+     props.append("ro.hardware.gralloc=" + gralloc)
+ 
++    if mesa:
++        # Not the host's EGL; and the interface and the compositor draw
++        # with OpenGL ES whatever Vulkan driver the image has
++        egl = "mesa"
++        props.append("debug.hwui.renderer=skiagl")
++        props.append("debug.renderengine.backend=skiaglthreaded")
++
+     if egl != "":
+         props.append("ro.hardware.egl=" + egl)
+ 
+-    media_profiles = tools.helpers.props.host_get(args, "media.settings.xml")
++    media_profiles = "" if mainline else tools.helpers.props.host_get(args, "media.settings.xml")
+     if media_profiles != "":
+         media_profiles = media_profiles.replace("vendor/", "vendor_extra/")
+         media_profiles = media_profiles.replace("odm/", "odm_extra/")
+         props.append("media.settings.xml=" + media_profiles)
+ 
+-    ccodec = tools.helpers.props.host_get(args, "debug.stagefright.ccodec")
++    ccodec = "" if mainline else tools.helpers.props.host_get(args, "debug.stagefright.ccodec")
+     if ccodec != "":
+         props.append("debug.stagefright.ccodec=" + ccodec)
+ 
+     # Codec2Client looks only at HIDL stores unless told otherwise
+-    if args.vendor_type != "MAINLINE" and find_host_codec2_stores():
++    if not mainline and find_host_codec2_stores():
+         props.append("media.c2.hal.selection=aidl")
+         # The image ranks the container's ffmpeg store first (rank 0), for
+         # hosts without hardware decoders. Its video decoders decode on the
+@@ -577,13 +596,13 @@ def make_base_props(args):
+         # their rank.
+         props.append("debug.ffmpeg-codec2.rank.video=65536")
+ 
+-    ext_library = tools.helpers.props.host_get(args, "ro.vendor.extension_library")
++    ext_library = "" if mainline else tools.helpers.props.host_get(args, "ro.vendor.extension_library")
+     if ext_library != "":
+         ext_library = ext_library.replace("vendor/", "vendor_extra/")
+         ext_library = ext_library.replace("odm/", "odm_extra/")
+         props.append("ro.vendor.extension_library=" + ext_library)
+ 
+-    vulkan = find_hal("vulkan")
++    vulkan = "" if mesa or mainline else find_hal("vulkan")
+     if not vulkan and dri:
+         vulkan = tools.helpers.gpu.getVulkanDriver(args, os.path.basename(dri))
+     if vulkan:
+@@ -595,28 +614,34 @@ def make_base_props(args):
+         if camera != "":
+             props.append("ro.hardware.camera=" + camera)
+         else:
+-            if args.vendor_type == "MAINLINE":
++            if mainline:
+                 props.append("ro.hardware.camera=v4l2")
+ 
+-    opengles = tools.helpers.props.host_get(args, "ro.opengles.version")
++    opengles = "" if mesa or mainline else tools.helpers.props.host_get(args, "ro.opengles.version")
+     if opengles == "":
+         opengles = "196610"
++        if mesa and dri:
++            # Not the host driver's version: what Mesa has for this GPU
++            opengles = tools.helpers.gpu.getOpenGLESVersion(args, os.path.basename(dri))
+     props.append("ro.opengles.version=" + opengles)
+ 
+     # Some Mali devices require ro.vendor.arm.egl.* props from the
+-    # host for libEGL/GLES to work
+-    for k, v in tools.helpers.props.host_list(args, "ro.vendor.arm.egl.").items():
+-        props.append(k + "=" + v)
++    # host for libEGL/GLES to work (the host's, not Mesa)
++    if not mesa:
++        for k, v in tools.helpers.props.host_list(args, "ro.vendor.arm.egl.").items():
++            props.append(k + "=" + v)
+ 
+     if args.images_path not in tools.config.defaults["preinstalled_images_paths"]:
+         props.append("waydroid.system_ota=" + args.system_ota)
+-        props.append("waydroid.vendor_ota=" + args.vendor_ota)
++        # Android's updater asks the channel of the vendor image it runs on
++        props.append("waydroid.vendor_ota=" + (tools.helpers.images.mesa_vendor_ota(args.vendor_ota)
++                                               if mesa else args.vendor_ota))
+     else:
+         props.append("waydroid.updater.disabled=true")
+ 
+     props.append("waydroid.tools_version=" + tools.config.version)
+ 
+-    if args.vendor_type == "MAINLINE":
++    if mainline:
+         props.append("ro.vndk.lite=true")
+ 
+     for product in ["brand", "device", "manufacturer", "model", "name"]:

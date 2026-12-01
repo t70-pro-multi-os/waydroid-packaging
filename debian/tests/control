@@ -1,0 +1,3 @@
+Tests: graphics-modes
+Depends: waydroid
+Restrictions: allow-stderr
