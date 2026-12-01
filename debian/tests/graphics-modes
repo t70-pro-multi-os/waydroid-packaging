@@ -231,6 +231,22 @@ check("mesa: system overlay", ("overlay", "/", tools.config.defaults["overlay_rw
 check("mesa: host EGL not bound", [m for m in mounts if m[0] == "bind" and "egl" in m[1]], [])
 check("mesa: host odm bound", ("bind", "/odm") in mounts, True)
 
+# Vulkan taken away in waydroid.cfg: no driver named, no Vulkan features
+check("mesa: Vulkan features left alone", [n for n in nodes if "vulkan" in str(n[1])], [])
+cfg = tools.config.load(host.args)
+cfg["properties"]["ro.hardware.vulkan"] = ""
+tools.config.save(host.args, cfg)
+real_user, helpers.run.user = helpers.run.user, lambda args, cmd, **kw: os.replace(cmd[1], host.dir + "/empty_permission.xml")
+real_lxc, tools.config.defaults["lxc"] = tools.config.defaults["lxc"], host.dir + "/lxc"
+try:
+    nodes = host.nodes()
+finally:
+    helpers.run.user = real_user
+    tools.config.defaults["lxc"] = real_lxc
+check("mesa, no Vulkan: features hidden", sorted(n[1] for n in nodes if "vulkan" in str(n[1])),
+      ["vendor/etc/permissions/android.hardware.vulkan." + f + ".xml" for f in ("compute", "level", "version")])
+check("mesa, no Vulkan: no driver named", host.base_props().get("ro.hardware.vulkan"), "")
+
 # mesa-gbm: as on a mainline host
 host = Host(render_driver="panfrost", graphics="mesa-gbm")
 props = host.base_props()
