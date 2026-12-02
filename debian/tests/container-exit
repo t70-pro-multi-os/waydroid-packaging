@@ -1,0 +1,193 @@
+#!/usr/bin/python3
+# A container that stops by itself ends the session (0028); one that was
+# stopped on purpose, started again, or whose shutdown Android announced
+# does not. Nothing is started or mounted: lxc-start is a sleep, and stop()
+# and the container's state are stand-ins.
+#   debian/tests/container-exit [tools dir's parent, default /usr/lib/waydroid]
+import argparse
+import logging
+import subprocess
+import sys
+import tempfile
+import types
+
+sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 else "/usr/lib/waydroid")
+
+try:
+    import gbinder  # noqa: F401
+except ImportError:
+    sys.modules["gbinder"] = types.ModuleType("gbinder")
+
+from gi.repository import GLib  # noqa: E402
+
+import tools.helpers.run  # noqa: E402
+from tools import helpers  # noqa: E402
+from tools.actions import container_manager  # noqa: E402
+from tools.interfaces import IHardware  # noqa: E402
+from tools.services import hardware_manager  # noqa: E402
+
+# The level Waydroid's own logging setup adds
+if not hasattr(logging, "verbose"):
+    logging.verbose = logging.debug
+logging.disable(logging.CRITICAL)
+
+failures = []
+
+
+def check(what, got, want):
+    if got != want:
+        failures.append("{}: {!r}, not {!r}".format(what, got, want))
+
+
+# stop() and the container's state
+stops = []
+state = {"status": "STOPPED"}
+container_manager.stop = lambda args, quit_session=True: stops.append(quit_session)
+helpers.lxc.status = lambda args: state["status"]
+container_manager.WATCH_GRACE = 0
+
+
+def lxc_start(seconds):
+    """What helpers.lxc.start() keeps in args: the foreground lxc-start."""
+    return subprocess.Popen(["sleep", str(seconds)])
+
+
+def turn(ms=700):
+    """The container service's main loop, for a while."""
+    loop = GLib.MainLoop()
+    GLib.timeout_add(ms, loop.quit)
+    loop.run()
+
+
+def case(session=True, status="STOPPED"):
+    del stops[:]
+    state["status"] = status
+    args = argparse.Namespace()
+    if session:
+        args.session = {"pid": "0"}
+    return args
+
+
+# 1. Android ends the container (its init gives up, a reboot from a shell)
+args = case()
+args.lxc_process = lxc_start(0.2)
+container_manager.watch_container(args)
+turn()
+check("stopped by itself: the session is ended", stops, [True])
+
+# 2. stopped on purpose (helpers.lxc.stop, as stop(), reboot and upgrade do)
+args = case()
+args.lxc_process = running = lxc_start(30)
+container_manager.watch_container(args)
+tools.helpers.run.user = lambda args, command, **kw: running.kill()
+helpers.lxc.stop(args)
+check("lxc.stop takes the process out of args", args.lxc_process, None)
+turn()
+check("stopped on purpose: left to whoever stopped it", stops, [])
+
+# 3. stopped and started again from another process (waydroid container restart)
+args = case(status="RUNNING")
+args.lxc_process = lxc_start(0.2)
+container_manager.watch_container(args)
+turn()
+check("running again: the session is kept", stops, [])
+
+# 4. started again by the service itself; then that one ends on its own
+args = case()
+args.lxc_process = lxc_start(0.2)
+container_manager.watch_container(args)
+args.lxc_process = second = lxc_start(30)
+container_manager.watch_container(args)
+turn()
+check("an earlier start's lxc-start ending: nothing", stops, [])
+second.kill()
+turn()
+check("the current one ending: the session is ended", stops, [True])
+
+# 5. no session is tracked (a start that did not get as far)
+args = case(session=False)
+args.lxc_process = lxc_start(0.2)
+container_manager.watch_container(args)
+turn()
+check("no session: nothing to end", stops, [])
+
+# 6. helpers.lxc.start keeps the process and tells the service
+args = case()
+args.log = tempfile.NamedTemporaryFile().name
+started = []
+tools.helpers.run.user = lambda args, command, **kw: lxc_start(0.2) if kw.get("output") == "background" else None
+helpers.lxc.wait_for_running = lambda args: None
+helpers.lxc.started_hook = started.append
+helpers.lxc.start(args)
+check("lxc.start: the process is in args", isinstance(args.lxc_process, subprocess.Popen), True)
+check("lxc.start: the service is told", started, [args])
+args.lxc_process.wait()
+
+# 7. a shutdown from Android's power menu: shutdownRequest takes the watch off
+#    and goes on itself (start again after a reboot, stop after a power-off)
+callbacks = {}
+
+
+def add_service(args, enableNFC, enableBluetooth, suspend, reboot, upgrade, shutdownRequest):
+    callbacks["shutdownRequest"] = shutdownRequest
+    hardware_manager.stopping = True
+
+
+IHardware.add_service = add_service
+hardware_manager.time = types.SimpleNamespace(sleep=lambda seconds: None)
+# The hardware service's callbacks keep the service's args: one for the cases below.
+args = case()
+hardware_manager.start(args)
+args.hardware_manager.join()
+helpers.lxc.started_hook = container_manager.watch_container
+starts = []
+
+
+def fake_start(args):
+    starts.append(getattr(args, "lxc_process", "unset"))
+    args.lxc_process = lxc_start(30)
+    helpers.lxc.started_hook(args)
+
+
+def again(status="STOPPED"):
+    del stops[:]
+    state["status"] = status
+    args.session = {"pid": "0"}
+
+
+helpers.lxc.start = fake_start
+args.lxc_process = lxc_start(0.2)
+container_manager.watch_container(args)
+callbacks["shutdownRequest"]("1")  # reboot: the container is down, start it again
+check("shutdownRequest(reboot): the watch was off when it started the container again", starts, [None])
+turn()
+check("shutdownRequest(reboot): the session is kept", stops, [])
+args.lxc_process.kill()
+turn()
+check("after that reboot the new container is watched", stops, [True])
+
+again()
+args.lxc_process = lxc_start(0.2)
+container_manager.watch_container(args)
+callbacks["shutdownRequest"]("0")  # power-off: it calls stop() itself
+check("shutdownRequest(power-off): stops the container itself", stops, [True])
+check("shutdownRequest(power-off): the watch is off", args.lxc_process, None)
+turn()
+check("shutdownRequest(power-off): the session is not ended a second time", stops, [True])
+
+# Android does not go down within the 30 tries: the watch is back on
+again(status="RUNNING")
+args.lxc_process = still = lxc_start(30)
+container_manager.watch_container(args)
+callbacks["shutdownRequest"]("0")
+check("shutdownRequest gives up: the process is back in args", args.lxc_process, still)
+check("shutdownRequest gives up: nothing is stopped", stops, [])
+state["status"] = "STOPPED"
+still.kill()
+turn()
+check("and its end is noticed", stops, [True])
+
+for failure in failures:
+    print("FAIL", failure)
+print("container exit: {} failed".format(len(failures)) if failures else "container exit: ok")
+sys.exit(1 if failures else 0)

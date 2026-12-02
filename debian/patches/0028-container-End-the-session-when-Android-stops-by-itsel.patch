@@ -1,0 +1,143 @@
+Description: container: End the session when Android stops by itself
+ Android can end the container without telling the host: its init gives up
+ (apexd-bootstrap asking for a reboot three seconds into a start), a reboot
+ or power-off from a shell, a crash. The container has no CAP_SYS_BOOT, so
+ any of these ends its init, which LXC takes for a halt. Only a shutdown
+ from Android's own power menu reaches the host first, through the hardware
+ service's shutdownRequest.
+ .
+ The session then went on with nothing in it: waydroid status said "Session:
+ RUNNING" and "Container: STOPPED", the images stayed mounted, and no
+ Android app opened (a launch waits for a service of a container that is
+ not there) until "waydroid session stop" or a restart of the host.
+ .
+ The container service keeps the lxc-start it starts the container with (it
+ runs in the foreground, so it ends with the container) and waits for it.
+ When it ends, is still the process of the current start, a session is
+ tracked and the container is down three seconds later, stop() unmounts the
+ images and ends the session, and the next launch starts afresh. A stop on
+ purpose takes the process out of args first (helpers.lxc.stop: stop, the
+ hardware service's reboot and upgrade), and so does shutdownRequest, which
+ goes on itself and puts it back if Android does not go down. A container
+ that runs again by then was started again from another process ("waydroid
+ container restart") and keeps its session.
+Author: lexia lim <limlexia@gmail.com>
+Forwarded: no
+Last-Update: 2026-12-02
+---
+--- a/tools/actions/container_manager.py
++++ b/tools/actions/container_manager.py
+@@ -6,6 +6,7 @@ import os
+ import glob
+ import signal
+ import ctypes
++import threading
+ import tools.config
+ from contextlib import suppress
+ from shutil import which
+@@ -105,8 +106,49 @@ def set_permissions(args, perm_list=None
+     for path in perm_list:
+         chmod(path, mode)
+ 
++# Seconds between the end of the container and the look at what became of it:
++# "waydroid container restart" stops and starts it from another process.
++WATCH_GRACE = 3
++
++def watch_container(args):
++    """After a start of the container: end the session if it stops by itself.
++
++    Android can end the container without telling the host: its init gives
++    up (apexd-bootstrap asking for a reboot three seconds into a start), a
++    reboot or power-off from a shell, a crash. The session then went on with
++    nothing in it, and no app opened until "waydroid session stop". Only a
++    shutdown from Android's own power menu comes through the hardware service
++    first (shutdownRequest), which takes the watch off and goes on itself.
++
++    lxc-start runs in the foreground, so it ends with the container. If it is
++    still the process of the current start then (helpers.lxc.stop() and
++    shutdownRequest take it out of args) and the container was not started
++    again from outside, stop() unmounts the images and ends the session, and
++    the next launch starts afresh.
++    """
++    process = getattr(args, "lxc_process", None)
++    if process is None:
++        return
++
++    def look():
++        if getattr(args, "lxc_process", None) is not process:
++            return False
++        if "session" not in args or helpers.lxc.status(args) != "STOPPED":
++            return False
++        logging.warning("The container stopped by itself (lxc-start ended with {}): "
++                        "ending the session".format(process.returncode))
++        stop(args, quit_session=True)
++        return False
++
++    def wait():
++        process.wait()
++        GLib.timeout_add(int(WATCH_GRACE * 1000), look)
++
++    threading.Thread(target=wait, daemon=True).start()
++
+ def start(args):
+     mainloop = GLib.MainLoop()
++    helpers.lxc.started_hook = watch_container
+ 
+     def sigint_handler(data):
+         with suppress(Exception):
+@@ -278,6 +320,7 @@ def stop(args, quit_session=True):
+                 with suppress(OSError):
+                     os.kill(int(args.session["pid"]), signal.SIGUSR1)
+             del args.session
++        args.lxc_process = None
+ 
+         # UT: connect to camera using libhybris' libcamera to trigger camera HAL
+         # crash (if that happens). Android container will restart it back
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -756,16 +756,26 @@ def wait_for_running(args):
+     if lxc_status != "RUNNING":
+         raise OSError("container failed to start")
+ 
++# Set by the container service: called with args after each start of the
++# container (tools/actions/container_manager.py, watch_container).
++started_hook = None
++
+ def start(args):
+     command = ["lxc-start", "-P", tools.config.defaults["lxc"],
+                "-F", "-n", "waydroid", "--", "/init"]
+-    tools.helpers.run.user(args, command, output="background")
++    # In the foreground: this process ends when the container does.
++    args.lxc_process = tools.helpers.run.user(args, command, output="background")
+     wait_for_running(args)
+     # Workaround lxc-start changing stdout/stderr permissions to 700
+     with suppress(OSError):
+         os.chmod(args.log, 0o666)
++    if started_hook:
++        started_hook(args)
+ 
+ def stop(args):
++    # A stop on purpose: whoever asked for it goes on from here, not the watch
++    # for a container that ends on its own.
++    args.lxc_process = None
+     command = ["lxc-stop", "-P",
+                tools.config.defaults["lxc"], "-n", "waydroid", "-k"]
+     tools.helpers.run.user(args, command)
+--- a/tools/services/hardware_manager.py
++++ b/tools/services/hardware_manager.py
+@@ -43,10 +43,15 @@ def start(args):
+     def shutdownRequest(reason):
+         is_reboot = reason and reason.startswith("1")
+         tries = 0
++        # Android said that it is going down, and this goes on from there:
++        # not the watch for a container that ends on its own.
++        process = getattr(args, "lxc_process", None)
++        args.lxc_process = None
+ 
+         while helpers.lxc.status(args) != "STOPPED":
+             if tries >= 30:
+                 logging.debug(f"Android is still not stopped, give up waiting after {tries} seconds")
++                args.lxc_process = process
+                 return
+ 
+             logging.debug("Waiting for Android to shutdown")
