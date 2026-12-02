@@ -1,6 +1,6 @@
 Description: container: End the session when Android stops by itself
  Android can end the container without telling the host: its init gives up
- (apexd-bootstrap asking for a reboot three seconds into a start), a reboot
+ (for example apexd-bootstrap asking for a reboot), a reboot
  or power-off from a shell, a crash. The container has no CAP_SYS_BOOT, so
  any of these ends its init, which LXC takes for a halt. Only a shutdown
  from Android's own power menu reaches the host first, through the hardware
@@ -47,7 +47,7 @@ Last-Update: 2026-12-02
 +    """After a start of the container: end the session if it stops by itself.
 +
 +    Android can end the container without telling the host: its init gives
-+    up (apexd-bootstrap asking for a reboot three seconds into a start), a
++    up (for example apexd-bootstrap asking for a reboot), a
 +    reboot or power-off from a shell, a crash. The session then went on with
 +    nothing in it, and no app opened until "waydroid session stop". Only a
 +    shutdown from Android's own power menu comes through the hardware service

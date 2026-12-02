@@ -4,9 +4,9 @@ Subject: session: tell Android which way the host shell turned the window
 
 Waydroid resizes the Android display with its window, so Android takes the
 window as it stands for the device's natural orientation, while a host
-camera HAL and the host sensors report against the device's real one (on the
-Teclast T70 Pro the camera preview came out turned by 90 degrees in a
-landscape window). Lomiri publishes the shell angle on the session bus
+camera HAL and the host sensors report against the device's real one (a
+camera preview then comes out turned by 90 degrees in a landscape window).
+Lomiri publishes the shell angle on the session bus
 (com.lomiri.Shell.Orientation at /com/lomiri/Shell/Orientation). A session
 service sets persist.waydroid.display_rotation (the display rotation the
 device's stock Android would be at) and persist.waydroid.sensor_rotation

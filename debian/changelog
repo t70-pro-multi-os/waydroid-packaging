@@ -1,8 +1,7 @@
 waydroid (1.6.3-0ubports1+t70pro23) unstable; urgency=medium
 
   * debian/patches/0028: the container service ends the session when Android
-    stops the container by itself: its init giving up three seconds into a
-    start (the apexd failure of the 2026-12-01 images), a reboot or power-off
+    stops the container by itself: its init giving up, a reboot or power-off
     from a shell, a crash. The session used to go on with nothing in it
     ("Session: RUNNING", "Container: STOPPED") and no Android app opened
     until "waydroid session stop"; now the next launch starts afresh. A stop
