@@ -25,3 +25,12 @@
 0026-Manager-switches-USB-location-app-launchers.patch
 0027-Mesa-graphics-on-hosts-with-Android-s-vendor.patch
 0028-container-End-the-session-when-Android-stops-by-itsel.patch
+0029-container-Keep-the-graphics-mode-consistent-for-a-session.patch
+0030-lxc-Read-image-settings-from-the-saved-configuration.patch
+0031-app-launch-keep-newer-desktop-requests.patch
+0032-t70pro-bind-matching-host-hwc.patch
+0033-t70pro-mount-paired-mesa-vendor.patch
+0034-t70pro-negotiate-protected-display-at-start.patch
+0035-t70pro-select-mesa-on-mesa-only-images.patch
+0036-forward-host-soc-properties.patch
+0037-show-full-ui-without-host-decoration.patch

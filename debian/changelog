@@ -1,3 +1,35 @@
+waydroid (1.6.3-0ubports1+t70pro32) unstable; urgency=medium
+
+  * Request host fullscreen for the complete Android UI opened by show-full-ui.
+
+ -- T70 Mesa integration <t70-mesa@localhost>  Tue, 08 Dec 2026 20:33:00 +0900
+
+waydroid (1.6.3-0ubports1+t70pro31) unstable; urgency=medium
+
+  * Report Helio G100 on the verified T70 Pro when the host model is missing
+    or identifies the legacy Helio G99 board.
+
+ -- T70 Mesa integration <t70-mesa@localhost>  Tue, 08 Dec 2026 20:00:00 +0900
+
+waydroid (1.6.3-0ubports1+t70pro30) unstable; urgency=medium
+
+  * Report the host SoC manufacturer and model in the guest.
+
+ -- T70 Mesa integration <t70-mesa@localhost>  Tue, 08 Dec 2026 12:15:00 +0900
+
+waydroid (1.6.3-0ubports1+t70pro29) unstable; urgency=medium
+
+  * Select the paired Mesa vendor on Mesa-only T70 images.
+
+ -- T70 Mesa integration <t70-mesa@localhost>  Tue, 08 Dec 2026 09:00:00 +0900
+
+waydroid (1.6.3-0ubports1+t70pro28) unstable; urgency=medium
+
+  * Reuse the matching Waydroid vendor image and retain overlays on no-op updates.
+  * Check the running Mesa compositor before selecting protected playback defaults.
+
+ -- T70 Mesa integration <t70-mesa@localhost>  Mon, 07 Dec 2026 14:00:00 +0900
+
 waydroid (1.6.3-0ubports1+t70pro23) unstable; urgency=medium
 
   * debian/patches/0028: the container service ends the session when Android
