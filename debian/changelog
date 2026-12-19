@@ -1,3 +1,12 @@
+waydroid (1.6.3-0ubports1+t70pro33) unstable; urgency=medium
+
+  * Merge upstream ubports/latest 4c9602c: the MediaTek MDP device node in
+    the container.
+  * New package waydroid-bt-proxy: Bluetooth for Android next to the
+    host's, on python3-bumble.
+
+ -- lexia lim <limlexia@gmail.com>  Sun, 20 Dec 2026 01:55:09 +0900
+
 waydroid (1.6.3-0ubports1+t70pro32) unstable; urgency=medium
 
   * Request host fullscreen for the complete Android UI opened by show-full-ui.
