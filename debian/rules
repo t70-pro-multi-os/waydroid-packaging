@@ -6,5 +6,26 @@
 override_dh_missing:
 	dh_missing --fail-missing
 
+# Waydroid's own install goes straight into debian/waydroid (with two packages
+# debhelper would use debian/tmp, and waydroid would need an install list);
+# waydroid-bt-proxy takes its files from debian/bt/proxy.
 override_dh_auto_install:
-	dh_auto_install -- SYSD_DIR=/lib/systemd/system
+	dh_auto_install --destdir=debian/waydroid -- SYSD_DIR=/lib/systemd/system
+
+# waydroid-bt-proxy against a mock BlueZ on a private bus, and with the broker
+# in its shared mode; no radio
+override_dh_auto_test:
+	dh_auto_test
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	cd debian/bt/proxy && PYTHONDONTWRITEBYTECODE=1 python3 tests/test_le.py
+	cd debian/bt/proxy && PYTHONDONTWRITEBYTECODE=1 python3 tests/test_pairing.py
+	cd debian/bt/proxy && PYTHONDONTWRITEBYTECODE=1 python3 tests/test_broker.py ../waydroid-bt-broker
+endif
+
+override_dh_install:
+	dh_install -X__pycache__
+
+# The proxy's own directory: not a module for other programs
+override_dh_python3:
+	dh_python3 -N waydroid-bt-proxy
+	dh_python3 -p waydroid-bt-proxy /usr/lib/waydroid-bt-proxy

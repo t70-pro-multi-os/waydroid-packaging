@@ -1,3 +1,7 @@
 Tests: graphics-modes container-exit
 Depends: waydroid
 Restrictions: allow-stderr
+
+Tests: bt-proxy-le bt-proxy-pairing
+Depends: waydroid-bt-proxy, dbus-daemon
+Restrictions: allow-stderr

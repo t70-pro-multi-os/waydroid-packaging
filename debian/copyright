@@ -10,6 +10,10 @@ Files: debian/*
 Copyright: 2021 Erfan Abdi <erfangplus@gmail.com>
 License: BSD-3-clause
 
+Files: debian/bt/proxy/*
+Copyright: 2026 lexia lim <limlexia@gmail.com>
+License: GPL-3+
+
 License: GPL-3+
  This program is free software: you can redistribute it and/or modify
  it under the terms of the GNU General Public License as published by

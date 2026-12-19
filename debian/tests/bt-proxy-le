@@ -1,0 +1,5 @@
+#!/bin/sh
+# The source's proxy and tests with the installed Bumble and dependencies
+set -e
+cd debian/bt/proxy
+PYTHONDONTWRITEBYTECODE=1 python3 tests/test_le.py

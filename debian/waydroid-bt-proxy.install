@@ -1,0 +1,2 @@
+debian/bt/proxy/bin/waydroid-bt-proxy /usr/libexec
+debian/bt/proxy/btproxy /usr/lib/waydroid-bt-proxy
