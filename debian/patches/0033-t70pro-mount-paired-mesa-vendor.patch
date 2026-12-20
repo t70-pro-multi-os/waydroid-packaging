@@ -31,10 +31,10 @@ Description: Keep compatible T70 Pro Waydroid vendor images across upgrades
  
 +# The T70 release assembles this image with the host's mode-K Mesa package.
 +T70_MESA_VENDOR = "/usr/share/waydroid-extra/t70pro/mesa/vendor.img"
-+T70_MESA_VENDOR_DATETIME = 1796450361
-+T70_MESA_SYSTEM_DATETIME = 1796176905
-+T70_MESA_SYSTEM_SIZE = 1658376192
-+T70_MESA_SYSTEM_SHA256 = "312951935a87ba2fb3346afcb4da2293d95679ddd57f0f30b8752e7801d0de1a"
++T70_MESA_VENDOR_DATETIME = 1797745859
++T70_MESA_SYSTEM_DATETIME = 1797747106
++T70_MESA_SYSTEM_SIZE = 1659092992
++T70_MESA_SYSTEM_SHA256 = "43947ad9deabab0cac40235fe762b6faa193a85ac578b52255308910ad88f209"
 +
 +
 +@lru_cache(maxsize=4)
@@ -334,7 +334,7 @@ Description: Keep compatible T70 Pro Waydroid vendor images across upgrades
  
  def remove_overlay(args):
      if os.path.isdir(tools.config.defaults["overlay_rw"]):
-@@ -317,7 +424,7 @@
+@@ -299,7 +406,7 @@
      vendor_image = images_dir + "/vendor.img"
      vendor_overlay = "/vendor"
      if mesa:

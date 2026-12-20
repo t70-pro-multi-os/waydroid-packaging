@@ -1,3 +1,13 @@
+waydroid (1.6.3-0ubports1+t70pro34) unstable; urgency=medium
+
+  * Pair the packaged Mesa vendor image with the Waydroid system image of
+    20 Dec 2026.
+  * Drop the hwcomposer bind for the vendor image of 6 Dec 2026: the vendor
+    images built since carry the fractional refresh fix in their own
+    hwcomposer.
+
+ -- lexia lim <limlexia@gmail.com>  Sun, 20 Dec 2026 17:26:25 +0900
+
 waydroid (1.6.3-0ubports1+t70pro33) unstable; urgency=medium
 
   * Merge upstream ubports/latest 4c9602c: the MediaTek MDP device node in
