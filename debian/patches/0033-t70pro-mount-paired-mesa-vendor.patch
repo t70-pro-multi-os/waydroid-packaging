@@ -1,5 +1,7 @@
 Description: Keep compatible T70 Pro Waydroid vendor images across upgrades
  Mount the packaged Mesa vendor for its verified Android system release.
+ The T70 image ships the pair as Waydroid's preinstalled images, so the
+ packaged Mesa vendor is the one waydroid init takes from there.
  Treat this verified pair as installed when checking the Mesa OTA channel.
  Obtain a compatible persistent vendor before replacing the paired system.
  Keep the writable overlays for no-op upgrades and invalidate them when a
@@ -29,8 +31,8 @@ Description: Keep compatible T70 Pro Waydroid vendor images across upgrades
      with either GPU driver."""
      return images_dir + "/mesa/vendor.img"
  
-+# The T70 release assembles this image with the host's mode-K Mesa package.
-+T70_MESA_VENDOR = "/usr/share/waydroid-extra/t70pro/mesa/vendor.img"
++# Built with the host's mode-K Mesa, shipped with its system as preinstalled images.
++T70_MESA_VENDOR = "/usr/share/waydroid-extra/images/mesa/vendor.img"
 +T70_MESA_VENDOR_DATETIME = 1797745859
 +T70_MESA_SYSTEM_DATETIME = 1797747106
 +T70_MESA_SYSTEM_SIZE = 1659092992

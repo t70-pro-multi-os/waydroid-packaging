@@ -1,3 +1,12 @@
+waydroid (1.6.3-0ubports1+t70pro35) unstable; urgency=medium
+
+  * Take the packaged Mesa vendor image from Waydroid's preinstalled images
+    (/usr/share/waydroid-extra/images/mesa/vendor.img): the T70 image ships
+    it there with its paired system image, so waydroid init needs no
+    download, also after a factory reset.
+
+ -- lexia lim <limlexia@gmail.com>  Mon, 21 Dec 2026 14:05:10 +0900
+
 waydroid (1.6.3-0ubports1+t70pro34) unstable; urgency=medium
 
   * Pair the packaged Mesa vendor image with the Waydroid system image of
